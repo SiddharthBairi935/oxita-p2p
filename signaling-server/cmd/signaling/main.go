@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/SiddharthBairi935/oxita-p2p/signaling-server/internal/httpserver"
+	"github.com/SiddharthBairi935/oxita-p2p/signaling-server/internal/p2p"
 )
 
 func main() {
@@ -18,24 +18,20 @@ func main() {
 	if addr == "" {
 		addr = ":8080"
 	}
-
 	server := &http.Server{
-		Addr:              addr,
-		Handler:           httpserver.New(),
+		Addr: addr,
+		Handler: p2p.NewFromEnv().Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		IdleTimeout: 60 * time.Second,
 	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-
 	go func() {
-		log.Printf("Oxita P2P foundation service listening on %s", addr)
+		log.Printf("Oxita P2P signaling service listening on %s", addr)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("HTTP server failed: %v", err)
 		}
 	}()
-
 	<-ctx.Done()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
