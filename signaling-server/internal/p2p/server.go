@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -36,7 +37,7 @@ type sessionRecord struct{
 }
 func(s *sessionRecord)writeClient(ctx context.Context,msg SignalMessage){
 	s.clientMu.Lock();client:=s.Client
-	if client==nil { s.pending=append(s.pending,msg); s.clientMu.Unlock(); return }
+	if client==nil { if len(s.pending)<128 { s.pending=append(s.pending,msg) }; s.clientMu.Unlock(); return }
 	s.clientMu.Unlock(); _=client.write(ctx,msg)
 }
 type Server struct{
@@ -50,9 +51,12 @@ type Server struct{
 	online map[string]*peer
 	sessions map[string]*sessionRecord
 	store *PostgresStore
+	allowedOrigins []string
+	rateMu sync.Mutex
+	rate map[string]rateWindow
 }
 func NewFromEnv()*Server{
-	return &Server{enrollmentKey:os.Getenv("OXITA_P2P_ENROLLMENT_KEY"),sessionKey:os.Getenv("OXITA_P2P_SESSION_SIGNING_KEY"),stunURLs:splitCSV(os.Getenv("OXITA_P2P_STUN_URLS")),turnURLs:splitCSV(os.Getenv("OXITA_P2P_TURN_URLS")),turnSecret:os.Getenv("OXITA_P2P_TURN_SHARED_SECRET"),devices:map[string]deviceRecord{},online:map[string]*peer{},sessions:map[string]*sessionRecord{}}
+	return &Server{enrollmentKey:os.Getenv("OXITA_P2P_ENROLLMENT_KEY"),sessionKey:os.Getenv("OXITA_P2P_SESSION_SIGNING_KEY"),stunURLs:splitCSV(os.Getenv("OXITA_P2P_STUN_URLS")),turnURLs:splitCSV(os.Getenv("OXITA_P2P_TURN_URLS")),turnSecret:os.Getenv("OXITA_P2P_TURN_SHARED_SECRET"),allowedOrigins:splitCSV(os.Getenv("OXITA_P2P_ALLOWED_ORIGINS")),rate:map[string]rateWindow{},devices:map[string]deviceRecord{},online:map[string]*peer{},sessions:map[string]*sessionRecord{}}
 }
 func (s *Server) ConfigureStore(ctx context.Context, store *PostgresStore) error {
  if store == nil { return ErrStoreNotConfigured }
@@ -64,15 +68,16 @@ func (s *Server) ConfigureStore(ctx context.Context, store *PostgresStore) error
  s.mu.Unlock()
  return nil
 }
+type rateWindow struct { started time.Time; count int }
 func splitCSV(value string)[]string{var out []string;for _,item:=range strings.Split(value,","){if item=strings.TrimSpace(item);item!=""{out=append(out,item)}};return out}
 func(s *Server)Handler()http.Handler{
 	mux:=http.NewServeMux()
-	mux.HandleFunc("POST /v1/devices/enroll",s.enroll)
-	mux.HandleFunc("GET /v1/devices/{deviceID}/ws",s.deviceSocket)
-	mux.HandleFunc("POST /v1/devices/{deviceID}/rotate-token",s.rotateDeviceToken)
+	mux.HandleFunc("POST /v1/devices/enroll",s.rateLimit(10,time.Minute,s.enroll))
+	mux.HandleFunc("GET /v1/devices/{deviceID}/ws",s.rateLimit(30,time.Minute,s.deviceSocket))
+	mux.HandleFunc("POST /v1/devices/{deviceID}/rotate-token",s.rateLimit(5,time.Minute,s.rotateDeviceToken))
 	mux.HandleFunc("DELETE /v1/devices/{deviceID}",s.revokeDevice)
-	mux.HandleFunc("POST /v1/sessions",s.createSession)
-	mux.HandleFunc("GET /v1/sessions/{sessionID}/ws",s.clientSocket)
+	mux.HandleFunc("POST /v1/sessions",s.rateLimit(60,time.Minute,s.createSession))
+	mux.HandleFunc("GET /v1/sessions/{sessionID}/ws",s.rateLimit(60,time.Minute,s.clientSocket))
 	mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,_ *http.Request){writeJSON(w,http.StatusOK,map[string]string{"status":"ok","service":"oxita-p2p"})})
 	mux.HandleFunc("GET /readyz",func(w http.ResponseWriter,_ *http.Request){if s.enrollmentKey==""||s.sessionKey==""||s.store==nil{writeJSON(w,http.StatusServiceUnavailable,map[string]string{"status":"not_configured_or_database_unavailable"});return};writeJSON(w,http.StatusOK,map[string]string{"status":"ready","service":"oxita-p2p","persistence":"postgresql"})})
 	return securityHeaders(mux)
@@ -121,7 +126,7 @@ func(s *Server)deviceSocket(w http.ResponseWriter,r *http.Request){
 	id:=r.PathValue("deviceID");token:=bearer(r.Header.Get("Authorization"))
 	s.mu.RLock();record,ok:=s.devices[id];s.mu.RUnlock()
 	if !ok||token==""||!secureEqual(hashToken(token),record.TokenHash){writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"unauthorized"});return}
-	conn,err:=websocket.Accept(w,r,nil);if err!=nil{return};conn.SetReadLimit(maxSignalBytes)
+	conn,err:=websocket.Accept(w,r,&websocket.AcceptOptions{OriginPatterns:s.allowedOrigins});if err!=nil{return};conn.SetReadLimit(maxSignalBytes)
 	p:=&peer{conn:conn};s.mu.Lock();old:=s.online[id];s.online[id]=p;s.mu.Unlock()
 	if old!=nil{_ = old.conn.Close(websocket.StatusPolicyViolation,"device reconnected")}
 	defer func(){s.mu.Lock();if s.online[id]==p{delete(s.online,id)};s.mu.Unlock();_ = conn.Close(websocket.StatusNormalClosure,"device disconnected")}()
@@ -136,21 +141,28 @@ func(s *Server)deviceSocket(w http.ResponseWriter,r *http.Request){
 	}
 }
 func(s *Server)createSession(w http.ResponseWriter,r *http.Request){
-	claims,err:=parseSessionGrant(bearer(r.Header.Get("Authorization")),s.sessionKey)
-	if err!=nil||!hasScope(claims.Scopes,"media:view"){writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"valid VMS media:view grant required"});return}
-	s.deleteExpiredSessions(time.Now())
-	s.mu.RLock();device,ok:=s.devices[claims.DeviceID];online:=s.online[claims.DeviceID]!=nil;s.mu.RUnlock()
-	if !ok||device.Device.TenantID!=claims.TenantID{writeJSON(w,http.StatusNotFound,map[string]string{"error":"device_not_found"});return}
-	if !online{writeJSON(w,http.StatusConflict,map[string]string{"error":"device_offline"});return}
-	id,err:=randomToken(18);if err!=nil{writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"id_generation_failed"});return}
-	clientToken,err:=randomToken(32);if err!=nil{writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"token_generation_failed"});return}
-	expires:=time.Now().Add(sessionTTL)
-	session:=&sessionRecord{ID:id,TenantID:claims.TenantID,DeviceID:claims.DeviceID,ClientHash:hashToken(clientToken),ExpiresAt:expires}
-	if s.store!=nil { if err:=s.store.SaveSession(r.Context(),session); err!=nil { writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"session_persistence_failed"}); return } }
- s.mu.Lock();s.sessions[id]=session;devicePeer:=s.online[claims.DeviceID];s.mu.Unlock()
-	if err:=devicePeer.write(r.Context(),SignalMessage{Type:"session.request",SessionID:id,Payload:map[string]any{"client_id":claims.Subject,"expires_at":expires,"ice_servers":s.iceServers()}});err!=nil{s.deleteSession(id);writeJSON(w,http.StatusBadGateway,map[string]string{"error":"device_unreachable"});return}
-	writeJSON(w,http.StatusCreated,CreateSessionResponse{SessionID:id,ClientToken:clientToken,ExpiresAt:expires,ICEServers:s.iceServers()})
+ claims,err:=parseSessionGrant(bearer(r.Header.Get("Authorization")),s.sessionKey)
+ if err!=nil||!hasScope(claims.Scopes,"media:view"){writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"valid VMS media:view grant required"});return}
+ s.deleteExpiredSessions(time.Now())
+ s.mu.Lock()
+ device,ok:=s.devices[claims.DeviceID]
+ devicePeer:=s.online[claims.DeviceID]
+ if !ok||device.Device.TenantID!=claims.TenantID{s.mu.Unlock();writeJSON(w,http.StatusNotFound,map[string]string{"error":"device_not_found"});return}
+ if devicePeer==nil{s.mu.Unlock();writeJSON(w,http.StatusConflict,map[string]string{"error":"device_offline"});return}
+ active:=0
+ for _,existing:=range s.sessions{if existing.DeviceID==claims.DeviceID{active++}}
+ if active>=4{s.mu.Unlock();writeJSON(w,http.StatusTooManyRequests,map[string]string{"error":"device_session_limit_reached"});return}
+ id,err:=randomToken(18);if err!=nil{s.mu.Unlock();writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"id_generation_failed"});return}
+ clientToken,err:=randomToken(32);if err!=nil{s.mu.Unlock();writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"token_generation_failed"});return}
+ expires:=time.Now().Add(sessionTTL)
+ session:=&sessionRecord{ID:id,TenantID:claims.TenantID,DeviceID:claims.DeviceID,ClientHash:hashToken(clientToken),ExpiresAt:expires}
+ if s.store!=nil { if err:=s.store.SaveSession(r.Context(),session);err!=nil{s.mu.Unlock();writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"session_persistence_failed"});return} }
+ s.sessions[id]=session
+ s.mu.Unlock()
+ if err:=devicePeer.write(r.Context(),SignalMessage{Type:"session.request",SessionID:id,Payload:map[string]any{"client_id":claims.Subject,"expires_at":expires,"ice_servers":s.iceServers()}});err!=nil{s.deleteSession(id);writeJSON(w,http.StatusBadGateway,map[string]string{"error":"device_unreachable"});return}
+ writeJSON(w,http.StatusCreated,CreateSessionResponse{SessionID:id,ClientToken:clientToken,ExpiresAt:expires,ICEServers:s.iceServers()})
 }
+
 func(s *Server)clientSocket(w http.ResponseWriter,r *http.Request){
 	id:=r.PathValue("sessionID");token:=bearer(r.Header.Get("Authorization"))
 	s.mu.Lock();session:=s.sessions[id]
@@ -178,4 +190,22 @@ func(s *Server)iceServers()[]ICEServer{
 func validSignalType(value string)bool{switch value{case "session.offer","session.answer","session.ice_candidate","session.connected","session.failed","session.close":return true;default:return false}}
 func randomToken(size int)(string,error){data:=make([]byte,size);if _,err:=rand.Read(data);err!=nil{return "",err};return base64.RawURLEncoding.EncodeToString(data),nil}
 func writeJSON(w http.ResponseWriter,status int,value any){w.Header().Set("Content-Type","application/json");w.Header().Set("Cache-Control","no-store");w.WriteHeader(status);_ = json.NewEncoder(w).Encode(value)}
-func securityHeaders(next http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){w.Header().Set("X-Content-Type-Options","nosniff");next.ServeHTTP(w,r)})}
+func(s *Server)rateLimit(max int,window time.Duration,next http.HandlerFunc)http.HandlerFunc{
+ return func(w http.ResponseWriter,r *http.Request){
+  host:=r.RemoteAddr
+  if parsed,_,err:=net.SplitHostPort(host);err==nil{host=parsed}
+  key:=r.Method+":"+r.URL.Path+":"+host
+  now:=time.Now()
+  s.rateMu.Lock()
+  entry:=s.rate[key]
+  if entry.started.IsZero()||now.Sub(entry.started)>=window{entry=rateWindow{started:now}}
+  entry.count++
+  s.rate[key]=entry
+  if len(s.rate)>4096{for k,v:=range s.rate{if now.Sub(v.started)>2*window{delete(s.rate,k)}}}
+  limited:=entry.count>max
+  s.rateMu.Unlock()
+  if limited{writeJSON(w,http.StatusTooManyRequests,map[string]string{"error":"rate_limit_exceeded"});return}
+  next(w,r)
+ }
+}
+func securityHeaders(next http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){w.Header().Set("X-Content-Type-Options","nosniff");w.Header().Set("X-Frame-Options","DENY");w.Header().Set("Referrer-Policy","no-referrer");next.ServeHTTP(w,r)})}
