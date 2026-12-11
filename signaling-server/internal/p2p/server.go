@@ -170,10 +170,10 @@ func(s *Server)clientSocket(w http.ResponseWriter,r *http.Request){
 	if s.online[session.DeviceID]==nil{s.mu.Unlock();writeJSON(w,http.StatusConflict,map[string]string{"error":"device_offline"});return}
 	session.clientMu.Lock()
 	if session.Client!=nil{session.clientMu.Unlock();s.mu.Unlock();writeJSON(w,http.StatusConflict,map[string]string{"error":"session_client_already_connected"});return}
-	conn,err:=websocket.Accept(w,r,nil);if err!=nil{session.clientMu.Unlock();s.mu.Unlock();return};conn.SetReadLimit(maxSignalBytes)
+	conn,err:=websocket.Accept(w,r,&websocket.AcceptOptions{OriginPatterns:s.allowedOrigins});if err!=nil{session.clientMu.Unlock();s.mu.Unlock();return};conn.SetReadLimit(maxSignalBytes)
 	client:=&peer{conn:conn};session.Client=client;pending:=session.pending;session.pending=nil;session.clientMu.Unlock();s.mu.Unlock()
-	for _,queued:=range pending { if err:=client.write(r.Context(),queued); err!=nil { _=conn.Close(websocket.StatusInternalError,"pending signaling delivery failed"); return } }
 	defer func(){session.clientMu.Lock();if session.Client==client{session.Client=nil};session.clientMu.Unlock();_ = conn.Close(websocket.StatusNormalClosure,"client disconnected")}()
+	for _,queued:=range pending { if err:=client.write(r.Context(),queued); err!=nil { _=conn.Close(websocket.StatusInternalError,"pending signaling delivery failed"); return } }
 	for{_,data,err:=conn.Read(r.Context());if err!=nil{return};var msg SignalMessage
 		if json.Unmarshal(data,&msg)!=nil||msg.SessionID!=id||!validSignalType(msg.Type){continue}
 		s.mu.RLock();target:=s.online[session.DeviceID];s.mu.RUnlock();if target==nil{return}
