@@ -54,5 +54,20 @@ services:
       - "49160-49200:49160-49200/udp"
     restart: unless-stopped
 
+  gateway:
+    profiles: ["gateway"]
+    build:
+      context: ..
+      dockerfile: gateway/Dockerfile
+    environment:
+      OXITA_P2P_BASE_URL: http://signaling:8080
+      OXITA_P2P_DEVICE_ID: ${OXITA_P2P_DEVICE_ID:?set OXITA_P2P_DEVICE_ID}
+      OXITA_P2P_DEVICE_TOKEN: ${OXITA_P2P_DEVICE_TOKEN:?set OXITA_P2P_DEVICE_TOKEN}
+      OXITA_GATEWAY_RTSP_URL: ${OXITA_GATEWAY_RTSP_URL:?set OXITA_GATEWAY_RTSP_URL}
+    depends_on:
+      signaling:
+        condition: service_started
+    restart: unless-stopped
+
 volumes:
   oxita-p2p-postgres:
