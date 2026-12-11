@@ -90,3 +90,11 @@ func (p *PostgresStore) DeleteExpiredSessions(ctx context.Context,now time.Time)
  _,err:=p.pool.Exec(ctx,`DELETE FROM p2p_sessions WHERE expires_at <= $1`,now); return err
 }
 var ErrStoreNotConfigured = errors.New("persistent store is not configured")
+
+func (p *PostgresStore) RotateDevice(ctx context.Context, d deviceRecord) error {
+ tx,err:=p.pool.Begin(ctx); if err!=nil{return err}; defer tx.Rollback(ctx)
+ _,err=tx.Exec(ctx,`UPDATE p2p_devices SET token_hash=$2 WHERE device_id=$1 AND revoked_at IS NULL`,d.Device.ID,d.TokenHash)
+ if err!=nil{return err}
+ _,err=tx.Exec(ctx,`DELETE FROM p2p_sessions WHERE device_id=$1`,d.Device.ID); if err!=nil{return err}
+ return tx.Commit(ctx)
+}
