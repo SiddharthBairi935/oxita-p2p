@@ -47,3 +47,12 @@ func TestRevokeDeviceRequiresEnrollmentCredential(t *testing.T){
 	req:=httptest.NewRequest(http.MethodDelete,"/v1/devices/device-1",nil);req.SetPathValue("deviceID","device-1")
 	rec:=httptest.NewRecorder();s.Handler().ServeHTTP(rec,req);if rec.Code!=http.StatusUnauthorized{t.Fatalf("status=%d",rec.Code)}
 }
+
+func TestRevokeDeviceRemovesDeviceAndSessions(t *testing.T){
+	s:=testServer();s.devices["device-1"]=deviceRecord{Device:Device{ID:"device-1"},TokenHash:hashToken("device-token")}
+	s.sessions["session-1"]=&sessionRecord{ID:"session-1",DeviceID:"device-1"}
+	req:=httptest.NewRequest(http.MethodDelete,"/v1/devices/device-1",nil);req.SetPathValue("deviceID","device-1");req.Header.Set("Authorization","Bearer test-enrollment-secret")
+	rec:=httptest.NewRecorder();s.Handler().ServeHTTP(rec,req);if rec.Code!=http.StatusOK{t.Fatalf("status=%d body=%s",rec.Code,rec.Body.String())}
+	s.mu.RLock();_,deviceExists:=s.devices["device-1"];_,sessionExists:=s.sessions["session-1"];s.mu.RUnlock()
+	if deviceExists||sessionExists{t.Fatal("device or its session survived revocation")}
+}
