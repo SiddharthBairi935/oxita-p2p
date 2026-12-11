@@ -13,18 +13,20 @@ import (
  "github.com/coder/websocket"
 )
 
+type sessionInbox struct { messages chan client.SignalMessage; done chan struct{} }
+
 type Agent struct {
  config Config
  logger *log.Logger
  writeMu sync.Mutex
  sessionsMu sync.Mutex
- sessions map[string]chan client.SignalMessage
+ sessions map[string]*sessionInbox
 }
 
 func New(config Config, logger *log.Logger) (*Agent,error) {
  if err:=config.Validate(); err!=nil { return nil,err }
  if logger==nil { logger=log.Default() }
- return &Agent{config:config,logger:logger,sessions:map[string]chan client.SignalMessage{}},nil
+ return &Agent{config:config,logger:logger,sessions:map[string]*sessionInbox{}},nil
 }
 
 func (a *Agent) send(ctx context.Context,conn *websocket.Conn,msg client.SignalMessage) error {
@@ -63,24 +65,24 @@ func (a *Agent) readLoop(ctx context.Context,conn *websocket.Conn) error {
   if msg.Type=="session.request" {
    a.sessionsMu.Lock()
    if _,exists:=a.sessions[msg.SessionID]; !exists {
-    inbox:=make(chan client.SignalMessage,32); a.sessions[msg.SessionID]=inbox
-    go a.serveSession(ctx,conn,msg,inbox)
+    state:=&sessionInbox{messages:make(chan client.SignalMessage,32),done:make(chan struct{})}; a.sessions[msg.SessionID]=state
+    go a.serveSession(ctx,conn,msg,state)
    }
    a.sessionsMu.Unlock()
    continue
   }
-  a.sessionsMu.Lock(); inbox:=a.sessions[msg.SessionID]; a.sessionsMu.Unlock()
-  if inbox!=nil { select { case inbox<-msg: default: a.logger.Printf("dropping signaling message for overloaded session %s",msg.SessionID) } }
+  a.sessionsMu.Lock(); state:=a.sessions[msg.SessionID]; a.sessionsMu.Unlock()
+  if state!=nil { select { case <-state.done: default: select { case state.messages<-msg: default: a.logger.Printf("dropping signaling message for overloaded session %s",msg.SessionID) } } }
  }
 }
 
 func (a *Agent) stopSessions() {
  a.sessionsMu.Lock(); defer a.sessionsMu.Unlock()
- for id,ch:=range a.sessions { close(ch); delete(a.sessions,id) }
+ for id,state:=range a.sessions { close(state.done); delete(a.sessions,id) }
 }
 
-func (a *Agent) serveSession(parent context.Context,conn *websocket.Conn,request client.SignalMessage,inbox chan client.SignalMessage) {
- defer func(){a.sessionsMu.Lock();delete(a.sessions,request.SessionID);a.sessionsMu.Unlock()}()
+func (a *Agent) serveSession(parent context.Context,conn *websocket.Conn,request client.SignalMessage,state *sessionInbox) {
+ defer func(){a.sessionsMu.Lock();if a.sessions[request.SessionID]==state{delete(a.sessions,request.SessionID)};a.sessionsMu.Unlock()}()
  ctx,cancel:=context.WithCancel(parent); defer cancel()
  fail:=func(err error){a.logger.Printf("session %s failed: %v",request.SessionID,safeError(err)); c,cancelCtx:=context.WithTimeout(context.Background(),2*time.Second); defer cancelCtx(); _=a.send(c,conn,client.SignalMessage{Type:"session.failed",SessionID:request.SessionID,Payload:map[string]string{"reason":"endpoint_media_setup_failed"}})}
  iceServers:=decodeICEServers(request.Payload)
@@ -99,8 +101,8 @@ func (a *Agent) serveSession(parent context.Context,conn *websocket.Conn,request
  for {
   select {
   case <-ctx.Done(): return
-  case msg,ok:=<-inbox:
-   if !ok { return }
+  case <-state.done: return
+  case msg:=<-state.messages:
    switch msg.Type {
    case "session.answer":
     var payload struct{ SDP string `json:"sdp"` }
