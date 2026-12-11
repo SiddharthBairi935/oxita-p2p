@@ -104,3 +104,16 @@ Keep the services separable:
 6. Test direct and TURN-relayed paths across different networks.
 7. Evaluate target SoC/SDK and implement native firmware agent.
 8. Add multi-viewer, recording, reconnect, revocation and security hardening.
+
+
+## 9. First Linux gateway implementation
+
+The `gateway/` Go agent is a Linux endpoint that connects outbound to the signaling service, reconnects with bounded exponential backoff, receives authorized session requests, opens the configured local RTSP source, and forwards H.264 RTP packets into a Pion WebRTC video track. It exchanges SDP and ICE over the authenticated device signaling socket.
+
+Current constraints:
+- One RTSP source URL per gateway process; multi-camera routing and per-camera session mapping are not implemented yet.
+- H.264 video only. H.265 requires an explicit transcode path or an endpoint/client codec intersection; no silent codec conversion is attempted.
+- Audio is not bridged yet.
+- The RTSP source must be reachable from the gateway's LAN. Credentials must be supplied through a protected deployment secret mechanism; do not commit them or put them in logs.
+- WebRTC/ICE code has CI build and unit coverage but still needs a real RTSP camera, remote client, direct-NAT and TURN-relay integration tests.
+- The gateway container is an optional Compose profile named `gateway`; it must be enrolled first and configured with a device ID/token and RTSP source.
