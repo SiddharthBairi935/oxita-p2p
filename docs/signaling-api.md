@@ -117,3 +117,33 @@ No ICE servers are returned when none are configured. Never expose a permanent T
 - No built-in TURN server; coturn must be separately operated.
 - No production TLS, rate limiting, abuse controls, tenant quotas or observability stack.
 - WebSocket browser-origin policy and browser authentication need an explicit deployment review.
+
+
+## 10. Production deployment security
+
+The service now includes per-IP route rate limits, a maximum of four concurrent sessions per device, a bounded pre-client signaling queue, configurable WebSocket origin patterns, security headers and an optional TLS 1.3 listener.
+
+Required production controls:
+- Set `DATABASE_URL`, both signing/enrollment secrets, and explicit `OXITA_P2P_ALLOWED_ORIGINS`.
+- Use TLS 1.3 directly or terminate TLS at a trusted reverse proxy; expose only HTTPS/WSS to clients.
+- Keep PostgreSQL private; use managed backups, encryption at rest, least-privilege credentials and connection limits.
+- Operate TURN with authenticated REST credentials, a dedicated realm, TLS certificate and a restricted relay port range.
+- Do not expose the enrollment key or session signing key to endpoints or clients.
+- Restrict enrollment/revocation to the trusted VMS backend.
+- Rate limits are per-process and per source IP. A multi-instance deployment needs shared rate limiting and shared presence/routing.
+- Configure trusted proxy behavior explicitly before relying on client IP headers; this service currently uses the direct TCP peer address.
+- Add central audit logging, metrics, alerting, secret rotation procedures and disaster recovery before production.
+
+### Network validation matrix
+
+A deployment is not validated until tested with:
+1. Same-LAN peers (no NAT traversal).
+2. Different networks behind independent NATs.
+3. Symmetric NAT / carrier-grade NAT with TURN relay forced.
+4. UDP blocked, forcing TURN/TCP or TURN/TLS.
+5. Wi-Fi to cellular handover and temporary packet loss.
+6. Device restart, signaling restart and PostgreSQL restart.
+7. Expired/revoked tokens and concurrent viewer limits.
+8. Sustained multi-camera sessions with CPU, memory, bitrate and TURN bandwidth monitoring.
+
+No real-world NAT/TURN or physical-camera test has been run by this repository workflow.
