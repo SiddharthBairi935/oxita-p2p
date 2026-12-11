@@ -27,17 +27,18 @@ See [architecture](docs/architecture.md), [protocol draft](docs/protocol-v1.md),
 - [x] Short-lived session creation and client token.
 - [x] WebSocket signaling relay for offer/answer/ICE and session lifecycle messages.
 - [x] Optional STUN configuration and coturn REST shared-secret credential generation.
+- [x] PostgreSQL-backed device registry and session records, automatic initial schema creation, token rotation/revocation persistence, and expiry cleanup.
 - [x] Go SDK helpers for authenticated device and VMS client signaling connections.
 - [x] Unit tests, Go race test/vet/build CI, non-root container and local coturn compose example.
 
 ## Important MVP limitations
 
-- Device and session state is **in-memory only**; restarting the process loses enrollment and active sessions.
-- No durable database, multi-instance coordination, token rotation/revocation API, rate limiting or production audit trail yet.
+- PostgreSQL persists device records and active session authorization data; live WebSocket presence is process-local and endpoints must reconnect after a signaling restart.
+- No multi-instance presence/routing, database-backed rate limiting or durable audit trail yet.
 - The signaling relay does not carry video itself. Firmware/gateway/client media endpoints still need WebRTC implementation and integration.
 - coturn is a separate service and the sample compose file is for local development only.
 - Native firmware implementation is blocked on the target SoC, SDK, OS, encoder and resource budget.
-- Gateway RTSP ingestion/media bridging, VMS integration, C++/Dart SDKs and physical network interoperability remain outstanding.
+- Gateway RTSP ingestion/media bridging, VMS integration, C++/Dart SDKs, native firmware and physical network interoperability remain outstanding.
 
 ## Run locally
 
