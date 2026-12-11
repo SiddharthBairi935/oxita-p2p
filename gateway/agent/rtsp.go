@@ -41,9 +41,7 @@ func newRTSPMedia(ctx context.Context,source string) (*rtspMedia,error) {
   if !closed { _=track.WriteRTP(pkt) }
  })
  if _,err=c.Play(nil); err!=nil { c.Close(); return nil,fmt.Errorf("start RTSP playback: %w",err) }
- done:=make(chan error,1)
  go func(){waitErr:=c.Wait(); result.done<-waitErr; result.Close()}()
- go func(){select{case <-ctx.Done(): result.Close(); case <-result.done:}}()
  return result,nil
 }
 func (m *rtspMedia) Track() *webrtc.TrackLocalStaticRTP { return m.track }
