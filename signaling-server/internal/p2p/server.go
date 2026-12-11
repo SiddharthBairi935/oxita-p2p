@@ -197,6 +197,7 @@ func(s *Server)rateLimit(max int,window time.Duration,next http.HandlerFunc)http
   pattern:=r.Pattern; if pattern==""{pattern=r.URL.Path}; key:=r.Method+":"+pattern+":"+host
   now:=time.Now()
   s.rateMu.Lock()
+  if s.rate==nil{s.rate=map[string]rateWindow{}}
   entry:=s.rate[key]
   if entry.started.IsZero()||now.Sub(entry.started)>=window{entry=rateWindow{started:now}}
   entry.count++
