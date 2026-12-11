@@ -99,7 +99,9 @@ func(s *Server)rotateDeviceToken(w http.ResponseWriter,r *http.Request){
 	if s.store!=nil { if err:=s.store.RotateDevice(r.Context(),record); err!=nil { s.mu.Unlock(); writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"device_persistence_failed"}); return } }
 	s.devices[id]=record
 	for sessionID,session:=range s.sessions{if session.DeviceID==id{delete(s.sessions,sessionID)}}
+	connected:=s.online[id]; delete(s.online,id)
 	s.mu.Unlock()
+	if connected!=nil { _ = connected.conn.Close(websocket.StatusPolicyViolation,"device token rotated; reconnect required") }
 	writeJSON(w,http.StatusOK,map[string]string{"device_token":newToken})
 }
 func(s *Server)revokeDevice(w http.ResponseWriter,r *http.Request){
