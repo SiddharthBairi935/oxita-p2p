@@ -2,69 +2,71 @@
 
 Oxita's shared connectivity layer for native Oxita cameras, third-party camera gateways, and Oxita VMS clients.
 
-## Project status
+## Status
 
-**Foundation phase — not production-ready.** This repository defines the architecture and protocol direction and starts a small Go service foundation. It does not yet provide device registration, signaling, WebRTC media, TURN deployment, firmware integration, or production authentication.
-
-## Goals
-
-- One versioned device/session protocol shared by firmware, gateways, VMS and client applications.
-- Native P2P for Oxita-controlled camera firmware when the SoC/SDK supports it.
-- Gateway-mediated remote access for third-party ONVIF/RTSP cameras.
-- Direct connectivity when possible, with TURN relay fallback.
-- VMS-owned users, permissions, device ownership and session authorization.
-- Secure provisioning, revocation, credential rotation and auditable lifecycle events.
+**Early development MVP — not production-ready.** The repository now contains a first authenticated signaling-service slice, but it is not yet a complete camera-to-VMS P2P video system.
 
 ## Architecture
 
-See [docs/architecture.md](docs/architecture.md), [docs/protocol-v1.md](docs/protocol-v1.md), and [docs/security-model.md](docs/security-model.md).
+One shared device/session model supports:
+- **Native camera endpoint:** P2P agent integrated into Oxita-controlled camera firmware after SoC/SDK evaluation.
+- **Gateway endpoint:** Linux gateway connects locally to supported third-party ONVIF/RTSP cameras and provides remote connectivity.
+- **VMS clients:** web, desktop and mobile clients request authorized sessions through the VMS platform.
 
-## Repository boundaries
+See [architecture](docs/architecture.md), [protocol draft](docs/protocol-v1.md), [security model](docs/security-model.md), and [signaling API](docs/signaling-api.md).
 
-- **oxita-p2p:** shared protocol, signaling, connectivity services and reusable integration contracts.
-- **camera-ip-search / Cameraipsearchmobile:** local discovery, commissioning and supported network configuration. P2P is optional after commissioning, not a prerequisite for discovery.
-- **cameraipfirmware:** native device agent and media-source integration, gated on confirmed SoC/SDK.
-- **oxita-vms-platform:** user identity, permissions, device registry and authorization decisions.
-- **oxita-vms-desktop / oxita-vms-mobile / web client:** user experience and P2P client integration.
-- **Gateway:** local ONVIF/RTSP ingestion for cameras whose firmware Oxita does not control.
+## Implemented in this branch
 
-## Current implementation
+- [x] Native-camera and gateway architecture.
+- [x] Draft versioned device/session message contract.
+- [x] Security and trust-boundary requirements.
+- [x] Go HTTP service with health/readiness endpoints.
+- [x] Authenticated device enrollment endpoint; raw device token is returned once and only its hash is stored.
+- [x] Authenticated device WebSocket connection.
+- [x] VMS-signed HS256 session-grant validation (issuer, audience, expiry, tenant/device and `media:view` scope).
+- [x] Short-lived session creation and client token.
+- [x] WebSocket signaling relay for offer/answer/ICE and session lifecycle messages.
+- [x] Optional STUN configuration and coturn REST shared-secret credential generation.
+- [x] Unit tests, Go race test/vet/build CI, non-root container and local coturn compose example.
 
-- [x] Repository architecture and dependency boundaries documented.
-- [x] Draft protocol envelope and session lifecycle documented.
-- [x] Security requirements documented.
-- [x] Go HTTP service health/readiness foundation.
-- [ ] Authenticated device enrollment and registry integration.
-- [ ] Signaling transport and session negotiation.
-- [ ] ICE/STUN/TURN integration and deployment.
-- [ ] Third-party RTSP gateway media path.
-- [ ] Native firmware P2P agent (SoC/SDK evaluation required).
-- [ ] C++ and Dart client SDK integrations.
-- [ ] End-to-end, NAT and hardware interoperability testing.
+## Important MVP limitations
 
-## Development
+- Device and session state is **in-memory only**; restarting the process loses enrollment and active sessions.
+- No durable database, multi-instance coordination, token rotation/revocation API, rate limiting or production audit trail yet.
+- The signaling relay does not carry video itself. Firmware/gateway/client media endpoints still need WebRTC implementation and integration.
+- coturn is a separate service and the sample compose file is for local development only.
+- Native firmware implementation is blocked on the target SoC, SDK, OS, encoder and resource budget.
+- Gateway RTSP ingestion/media bridging, VMS integration, C++/Dart SDKs and physical network interoperability remain outstanding.
 
-The initial service uses the Go standard library only.
+## Run locally
+
+Set environment variables from `deploy/.env.example` (use unique random values; never commit actual secrets), then:
+
+```bash
+docker compose --env-file deploy/.env -f deploy/docker-compose.dev.yml up --build
+```
+
+For local Go tests:
 
 ```bash
 cd signaling-server
-go test ./...
-go run ./cmd/signaling
+go mod tidy
+go test -race ./...
+go vet ./...
+go build ./cmd/signaling
 ```
 
-The service exposes:
-- `GET /healthz` — process health.
-- `GET /readyz` — readiness of this initial service skeleton.
+## Repository boundaries
 
-These endpoints do **not** indicate that P2P signaling or media is implemented.
+- **oxita-p2p:** common protocol, signaling, ICE/TURN integration and gateway/P2P SDK contracts.
+- **camera-ip-search / Cameraipsearchmobile:** local discovery, commissioning and supported network configuration. P2P is optional after commissioning.
+- **cameraipfirmware:** native endpoint agent and encoder integration, gated on hardware/SDK validation.
+- **oxita-vms-platform:** users, roles, tenant ownership, device registry and session authorization.
+- **oxita-vms-desktop / oxita-vms-mobile:** user experience, media rendering and client SDK integration.
 
 ## Non-goals
 
-- Replacing the existing camera discovery protocol in IP Search.
-- Assuming every third-party camera can run Oxita firmware.
-- Inventing undocumented CP PLUS, Prama, Hikvision or other vendor commands.
-- Selecting an embedded WebRTC implementation before the target SoC, SDK, OS, memory and encoder capabilities are known.
-
-## Security
-
-Never commit camera passwords, private keys, production tokens, TURN credentials or customer configuration. Review [docs/security-model.md](docs/security-model.md) before implementing enrollment or remote commands.
+- Replacing local camera discovery in IP Search.
+- Assuming all third-party cameras can run Oxita firmware.
+- Guessing undocumented vendor commands.
+- Choosing an embedded WebRTC stack before the SoC/SDK and encoder are known.
