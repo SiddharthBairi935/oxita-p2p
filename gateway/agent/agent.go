@@ -109,7 +109,6 @@ func (a *Agent) serveSession(parent context.Context,conn *websocket.Conn,request
     remoteDescriptionSet=true
     for _,candidate:=range pendingCandidates { if err=peer.AddICECandidate(candidate); err!=nil { a.logger.Printf("invalid queued ICE candidate for session %s",request.SessionID) } }
     pendingCandidates=nil
-    _=a.send(ctx,conn,client.SignalMessage{Type:"session.connected",SessionID:request.SessionID})
    case "session.ice_candidate":
     var payload struct{ Candidate json.RawMessage `json:"candidate"` }
     raw,_:=json.Marshal(msg.Payload); if json.Unmarshal(raw,&payload)!=nil || len(payload.Candidate)==0 { continue }
