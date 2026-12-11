@@ -19,6 +19,7 @@ type rtspMedia struct {
  track *webrtc.TrackLocalStaticRTP
  mu sync.RWMutex
  closed bool
+ done chan error
 }
 
 func newRTSPMedia(ctx context.Context,source string) (*rtspMedia,error) {
@@ -33,7 +34,7 @@ func newRTSPMedia(ctx context.Context,source string) (*rtspMedia,error) {
  if len(h264.SPS)>=4 { profile=hex.EncodeToString(h264.SPS[1:4]) }
  track,err:=webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType:webrtc.MimeTypeH264,ClockRate:90000,SDPFmtpLine:"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id="+profile},"oxita-video","oxita-gateway")
  if err!=nil { c.Close(); return nil,err }
- result:=&rtspMedia{client:c,track:track}
+ result:=&rtspMedia{client:c,track:track,done:make(chan error,1)}
  if _,err=c.Setup(desc.BaseURL,media,0,0); err!=nil { c.Close(); return nil,fmt.Errorf("setup RTSP video track: %w",err) }
  c.OnPacketRTP(media,h264,func(pkt *rtp.Packet){
   result.mu.RLock(); closed:=result.closed; result.mu.RUnlock()
@@ -41,9 +42,11 @@ func newRTSPMedia(ctx context.Context,source string) (*rtspMedia,error) {
  })
  if _,err=c.Play(nil); err!=nil { c.Close(); return nil,fmt.Errorf("start RTSP playback: %w",err) }
  done:=make(chan error,1)
- go func(){done<-c.Wait()}()
- go func(){select{case <-ctx.Done(): result.Close(); case <-done: result.Close()}}()
+ go func(){waitErr:=c.Wait(); result.done<-waitErr; result.Close()}()
+ go func(){select{case <-ctx.Done(): result.Close(); case <-result.done:}}()
  return result,nil
 }
 func (m *rtspMedia) Track() *webrtc.TrackLocalStaticRTP { return m.track }
 func (m *rtspMedia) Close() { m.mu.Lock(); defer m.mu.Unlock(); if m.closed{return}; m.closed=true; m.client.Close() }
+
+func (m *rtspMedia) Done() <-chan error { return m.done }
