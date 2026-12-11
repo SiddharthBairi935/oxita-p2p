@@ -1,9 +1,25 @@
 services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: oxita_p2p
+      POSTGRES_USER: oxita
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - oxita-p2p-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U oxita -d oxita_p2p"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
   signaling:
     build:
       context: ../signaling-server
     environment:
       OXITA_P2P_HTTP_ADDR: ":8080"
+      DATABASE_URL: postgres://oxita:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/oxita_p2p?sslmode=disable
       OXITA_P2P_ENROLLMENT_KEY: ${OXITA_P2P_ENROLLMENT_KEY:?set OXITA_P2P_ENROLLMENT_KEY}
       OXITA_P2P_SESSION_SIGNING_KEY: ${OXITA_P2P_SESSION_SIGNING_KEY:?set OXITA_P2P_SESSION_SIGNING_KEY}
       OXITA_P2P_STUN_URLS: "stun:turn:3478"
@@ -12,6 +28,8 @@ services:
     ports:
       - "8080:8080"
     depends_on:
+      postgres:
+        condition: service_healthy
       - turn
     restart: unless-stopped
 
@@ -34,3 +52,6 @@ services:
       - "3478:3478/tcp"
       - "49160-49200:49160-49200/udp"
     restart: unless-stopped
+
+volumes:
+  oxita-p2p-postgres:
