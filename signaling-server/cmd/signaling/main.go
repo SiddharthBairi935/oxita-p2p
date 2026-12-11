@@ -19,6 +19,14 @@ func main() {
 		addr = ":8080"
 	}
 	p2pServer := p2p.NewFromEnv()
+	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
+		storeCtx, storeCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		store, err := p2p.OpenPostgresStore(storeCtx, dsn)
+		if err != nil { log.Fatalf("PostgreSQL initialization failed: %v", err) }
+		if err = p2pServer.ConfigureStore(storeCtx, store); err != nil { log.Fatalf("PostgreSQL state load failed: %v", err) }
+		storeCancel()
+		defer store.Close()
+	} else { log.Fatal("DATABASE_URL is required; refusing to start without durable device/session storage") }
 	server := &http.Server{
 		Addr: addr,
 		Handler: p2pServer.Handler(),
