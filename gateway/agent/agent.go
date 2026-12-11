@@ -1,0 +1,128 @@
+package agent
+
+import (
+ "context"
+ "encoding/json"
+ "errors"
+ "fmt"
+ "log"
+ "sync"
+ "time"
+
+ "github.com/SiddharthBairi935/oxita-p2p/signaling-server/client"
+ "github.com/coder/websocket"
+)
+
+type Agent struct {
+ config Config
+ logger *log.Logger
+ writeMu sync.Mutex
+ sessionsMu sync.Mutex
+ sessions map[string]chan client.SignalMessage
+}
+
+func New(config Config, logger *log.Logger) (*Agent,error) {
+ if err:=config.Validate(); err!=nil { return nil,err }
+ if logger==nil { logger=log.Default() }
+ return &Agent{config:config,logger:logger,sessions:map[string]chan client.SignalMessage{}},nil
+}
+
+func (a *Agent) send(ctx context.Context,conn *websocket.Conn,msg client.SignalMessage) error {
+ a.writeMu.Lock(); defer a.writeMu.Unlock()
+ return conn.Write(ctx,websocket.MessageText,marshal(msg))
+}
+
+func (a *Agent) Run(ctx context.Context) error {
+ backoff:=time.Second
+ for {
+  if ctx.Err()!=nil { return ctx.Err() }
+  endpoint:=client.Endpoint{BaseURL:a.config.SignalingURL,DeviceID:a.config.DeviceID,Token:a.config.DeviceToken}
+  conn,_,err:=endpoint.Connect(ctx)
+  if err!=nil {
+   a.logger.Printf("P2P connection failed; retrying: %v",safeError(err))
+   if !sleep(ctx,backoff) { return ctx.Err() }
+   backoff=minDuration(backoff*2,30*time.Second); continue
+  }
+  backoff=time.Second
+  a.logger.Printf("connected to Oxita P2P signaling as endpoint %s",a.config.DeviceID)
+  err=a.readLoop(ctx,conn)
+  _=conn.Close(websocket.StatusNormalClosure,"reconnecting")
+  a.stopSessions()
+  if ctx.Err()!=nil { return ctx.Err() }
+  a.logger.Printf("P2P signaling disconnected; reconnecting: %v",safeError(err))
+  if !sleep(ctx,backoff) { return ctx.Err() }
+  backoff=minDuration(backoff*2,30*time.Second)
+ }
+}
+
+func (a *Agent) readLoop(ctx context.Context,conn *websocket.Conn) error {
+ for {
+  _,data,err:=conn.Read(ctx); if err!=nil { return err }
+  var msg client.SignalMessage
+  if err=json.Unmarshal(data,&msg); err!=nil || msg.SessionID=="" { continue }
+  if msg.Type=="session.request" {
+   a.sessionsMu.Lock()
+   if _,exists:=a.sessions[msg.SessionID]; !exists {
+    inbox:=make(chan client.SignalMessage,32); a.sessions[msg.SessionID]=inbox
+    go a.serveSession(ctx,conn,msg,inbox)
+   }
+   a.sessionsMu.Unlock()
+   continue
+  }
+  a.sessionsMu.Lock(); inbox:=a.sessions[msg.SessionID]; a.sessionsMu.Unlock()
+  if inbox!=nil { select { case inbox<-msg: default: a.logger.Printf("dropping signaling message for overloaded session %s",msg.SessionID) } }
+ }
+}
+
+func (a *Agent) stopSessions() {
+ a.sessionsMu.Lock(); defer a.sessionsMu.Unlock()
+ for id,ch:=range a.sessions { close(ch); delete(a.sessions,id) }
+}
+
+func (a *Agent) serveSession(parent context.Context,conn *websocket.Conn,request client.SignalMessage,inbox chan client.SignalMessage) {
+ defer func(){a.sessionsMu.Lock();delete(a.sessions,request.SessionID);a.sessionsMu.Unlock()}()
+ ctx,cancel:=context.WithCancel(parent); defer cancel()
+ fail:=func(err error){a.logger.Printf("session %s failed: %v",request.SessionID,safeError(err)); c,cancelCtx:=context.WithTimeout(context.Background(),2*time.Second); defer cancelCtx(); _=a.send(c,conn,client.SignalMessage{Type:"session.failed",SessionID:request.SessionID,Payload:map[string]string{"reason":"endpoint_media_setup_failed"}})}
+ iceServers:=decodeICEServers(request.Payload)
+ media,err:=newRTSPMedia(ctx,a.config.RTSPURL)
+ if err!=nil { fail(err); return }
+ defer media.Close()
+	peer,err:=newWebRTCPeer(iceServers,media)
+ if err!=nil { fail(err); return }
+ defer peer.Close()
+ peer.OnICECandidate(func(candidate json.RawMessage){ c,done:=context.WithTimeout(ctx,3*time.Second); defer done(); _=a.send(c,conn,client.SignalMessage{Type:"session.ice_candidate",SessionID:request.SessionID,Payload:map[string]json.RawMessage{"candidate":candidate}}) })
+ offer,err:=peer.CreateOffer(ctx)
+ if err!=nil { fail(err); return }
+ if err=a.send(ctx,conn,client.SignalMessage{Type:"session.offer",SessionID:request.SessionID,Payload:map[string]string{"sdp":offer}}); err!=nil { return }
+ for {
+  select {
+  case <-ctx.Done(): return
+  case msg,ok:=<-inbox:
+   if !ok { return }
+   switch msg.Type {
+   case "session.answer":
+    var payload struct{ SDP string `json:"sdp"` }
+    raw,_:=json.Marshal(msg.Payload); if json.Unmarshal(raw,&payload)!=nil || payload.SDP=="" { continue }
+    if err=peer.SetAnswer(ctx,payload.SDP); err!=nil { fail(err); return }
+    _=a.send(ctx,conn,client.SignalMessage{Type:"session.connected",SessionID:request.SessionID})
+   case "session.ice_candidate":
+    var payload struct{ Candidate json.RawMessage `json:"candidate"` }
+    raw,_:=json.Marshal(msg.Payload); if json.Unmarshal(raw,&payload)!=nil || len(payload.Candidate)==0 { continue }
+    if err=peer.AddICECandidate(payload.Candidate); err!=nil { a.logger.Printf("invalid ICE candidate for session %s",request.SessionID) }
+   case "session.close","session.failed": return
+   }
+  }
+ }
+}
+
+func decodeICEServers(payload any) []ICEServer {
+ raw,err:=json.Marshal(payload); if err!=nil{return nil}
+ var value struct { ICEServers []ICEServer `json:"ice_servers"` }
+ _=json.Unmarshal(raw,&value); return value.ICEServers
+}
+type ICEServer struct { URLs []string `json:"urls"`; Username string `json:"username,omitempty"`; Credential string `json:"credential,omitempty"` }
+
+func marshal(value any) []byte { data,err:=json.Marshal(value); if err!=nil{return []byte("{}")}; return data }
+func sleep(ctx context.Context,d time.Duration)bool { timer:=time.NewTimer(d); defer timer.Stop(); select{case <-ctx.Done():return false;case <-timer.C:return true} }
+func minDuration(a,b time.Duration)time.Duration { if a<b{return a};return b }
+func safeError(err error)error { if err==nil{return errors.New("connection closed")}; return fmt.Errorf("%T",err) }
