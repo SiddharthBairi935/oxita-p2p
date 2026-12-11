@@ -90,11 +90,13 @@ func(s *Server)deviceSocket(w http.ResponseWriter,r *http.Request){
 		s.mu.RLock();session:=s.sessions[msg.SessionID];s.mu.RUnlock()
 		if session==nil||session.DeviceID!=id||time.Now().After(session.ExpiresAt){continue}
 		session.writeClient(r.Context(),msg)
+		if msg.Type=="session.close" || msg.Type=="session.failed" { s.deleteSession(msg.SessionID) }
 	}
 }
 func(s *Server)createSession(w http.ResponseWriter,r *http.Request){
 	claims,err:=parseSessionGrant(bearer(r.Header.Get("Authorization")),s.sessionKey)
 	if err!=nil||!hasScope(claims.Scopes,"media:view"){writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"valid VMS media:view grant required"});return}
+	s.deleteExpiredSessions(time.Now())
 	s.mu.RLock();device,ok:=s.devices[claims.DeviceID];online:=s.online[claims.DeviceID]!=nil;s.mu.RUnlock()
 	if !ok||device.Device.TenantID!=claims.TenantID{writeJSON(w,http.StatusNotFound,map[string]string{"error":"device_not_found"});return}
 	if !online{writeJSON(w,http.StatusConflict,map[string]string{"error":"device_offline"});return}
@@ -111,6 +113,8 @@ func(s *Server)clientSocket(w http.ResponseWriter,r *http.Request){
 	s.mu.Lock();session:=s.sessions[id]
 	if session==nil||time.Now().After(session.ExpiresAt)||token==""||!secureEqual(hashToken(token),session.ClientHash){s.mu.Unlock();writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"invalid_or_expired_session"});return}
 	if s.online[session.DeviceID]==nil{s.mu.Unlock();writeJSON(w,http.StatusConflict,map[string]string{"error":"device_offline"});return}
+	session.clientMu.RLock();alreadyConnected:=session.Client!=nil;session.clientMu.RUnlock()
+	if alreadyConnected{s.mu.Unlock();writeJSON(w,http.StatusConflict,map[string]string{"error":"session_client_already_connected"});return}
 	conn,err:=websocket.Accept(w,r,nil);if err!=nil{s.mu.Unlock();return};conn.SetReadLimit(maxSignalBytes)
 	client:=&peer{conn:conn};session.clientMu.Lock();session.Client=client;session.clientMu.Unlock();s.mu.Unlock()
 	defer func(){session.clientMu.Lock();if session.Client==client{session.Client=nil};session.clientMu.Unlock();_ = conn.Close(websocket.StatusNormalClosure,"client disconnected")}()
@@ -118,6 +122,7 @@ func(s *Server)clientSocket(w http.ResponseWriter,r *http.Request){
 		if json.Unmarshal(data,&msg)!=nil||msg.SessionID!=id||!validSignalType(msg.Type){continue}
 		s.mu.RLock();target:=s.online[session.DeviceID];s.mu.RUnlock();if target==nil{return}
 		if target.write(r.Context(),msg)!=nil{return}
+		if msg.Type=="session.close" || msg.Type=="session.failed" { s.deleteSession(id); return }
 	}
 }
 func(s *Server)iceServers()[]ICEServer{
