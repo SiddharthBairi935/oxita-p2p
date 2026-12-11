@@ -194,7 +194,7 @@ func(s *Server)rateLimit(max int,window time.Duration,next http.HandlerFunc)http
  return func(w http.ResponseWriter,r *http.Request){
   host:=r.RemoteAddr
   if parsed,_,err:=net.SplitHostPort(host);err==nil{host=parsed}
-  key:=r.Method+":"+r.URL.Path+":"+host
+  pattern:=r.Pattern; if pattern==""{pattern=r.URL.Path}; key:=r.Method+":"+pattern+":"+host
   now:=time.Now()
   s.rateMu.Lock()
   entry:=s.rate[key]
