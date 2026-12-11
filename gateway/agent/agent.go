@@ -90,10 +90,12 @@ func (a *Agent) serveSession(parent context.Context,conn *websocket.Conn,request
 	peer,err:=newWebRTCPeer(iceServers,media)
  if err!=nil { fail(err); return }
  defer peer.Close()
- peer.OnICECandidate(func(candidate json.RawMessage){ c,done:=context.WithTimeout(ctx,3*time.Second); defer done(); _=a.send(c,conn,client.SignalMessage{Type:"session.ice_candidate",SessionID:request.SessionID,Payload:map[string]json.RawMessage{"candidate":candidate}}) })
+ 
  offer,err:=peer.CreateOffer(ctx)
  if err!=nil { fail(err); return }
  if err=a.send(ctx,conn,client.SignalMessage{Type:"session.offer",SessionID:request.SessionID,Payload:map[string]string{"sdp":offer}}); err!=nil { return }
+ var pendingCandidates []json.RawMessage
+ remoteDescriptionSet:=false
  for {
   select {
   case <-ctx.Done(): return
@@ -104,10 +106,14 @@ func (a *Agent) serveSession(parent context.Context,conn *websocket.Conn,request
     var payload struct{ SDP string `json:"sdp"` }
     raw,_:=json.Marshal(msg.Payload); if json.Unmarshal(raw,&payload)!=nil || payload.SDP=="" { continue }
     if err=peer.SetAnswer(ctx,payload.SDP); err!=nil { fail(err); return }
+    remoteDescriptionSet=true
+    for _,candidate:=range pendingCandidates { if err=peer.AddICECandidate(candidate); err!=nil { a.logger.Printf("invalid queued ICE candidate for session %s",request.SessionID) } }
+    pendingCandidates=nil
     _=a.send(ctx,conn,client.SignalMessage{Type:"session.connected",SessionID:request.SessionID})
    case "session.ice_candidate":
     var payload struct{ Candidate json.RawMessage `json:"candidate"` }
     raw,_:=json.Marshal(msg.Payload); if json.Unmarshal(raw,&payload)!=nil || len(payload.Candidate)==0 { continue }
+    if !remoteDescriptionSet { pendingCandidates=append(pendingCandidates,payload.Candidate); continue }
     if err=peer.AddICECandidate(payload.Candidate); err!=nil { a.logger.Printf("invalid ICE candidate for session %s",request.SessionID) }
    case "session.close","session.failed": return
    }
