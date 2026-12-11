@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 func testServer()*Server{return &Server{enrollmentKey:"test-enrollment-secret",sessionKey:"test-session-signing-secret",devices:map[string]deviceRecord{},online:map[string]*peer{},sessions:map[string]*sessionRecord{}}}
 func TestEnrollRequiresCredential(t *testing.T){
@@ -55,4 +56,13 @@ func TestRevokeDeviceRemovesDeviceAndSessions(t *testing.T){
 	rec:=httptest.NewRecorder();s.Handler().ServeHTTP(rec,req);if rec.Code!=http.StatusOK{t.Fatalf("status=%d body=%s",rec.Code,rec.Body.String())}
 	s.mu.RLock();_,deviceExists:=s.devices["device-1"];_,sessionExists:=s.sessions["session-1"];s.mu.RUnlock()
 	if deviceExists||sessionExists{t.Fatal("device or its session survived revocation")}
+}
+
+func TestRateLimitRejectsExcessRequests(t *testing.T){
+ s:=testServer()
+ handler:=s.rateLimit(1,time.Minute,http.HandlerFunc(func(w http.ResponseWriter,_ *http.Request){w.WriteHeader(http.StatusNoContent)}))
+ first:=httptest.NewRecorder();handler.ServeHTTP(first,httptest.NewRequest(http.MethodPost,"/test",nil))
+ second:=httptest.NewRecorder();handler.ServeHTTP(second,httptest.NewRequest(http.MethodPost,"/test",nil))
+ if first.Code!=http.StatusNoContent{t.Fatalf("first status=%d",first.Code)}
+ if second.Code!=http.StatusTooManyRequests{t.Fatalf("second status=%d",second.Code)}
 }
