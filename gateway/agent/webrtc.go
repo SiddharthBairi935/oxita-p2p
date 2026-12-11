@@ -40,3 +40,7 @@ func (p *webRTCPeer) AddICECandidate(raw json.RawMessage)error{
  return p.pc.AddICECandidate(candidate)
 }
 func (p *webRTCPeer) Close(){ _=p.pc.Close() }
+
+func (p *webRTCPeer) OnStateChange(callback func(string)) {
+ p.pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState){ callback(state.String()) })
+}
