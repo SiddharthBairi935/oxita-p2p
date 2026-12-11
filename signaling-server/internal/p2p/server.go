@@ -146,7 +146,7 @@ func(s *Server)createSession(w http.ResponseWriter,r *http.Request){
 	session:=&sessionRecord{ID:id,TenantID:claims.TenantID,DeviceID:claims.DeviceID,ClientHash:hashToken(clientToken),ExpiresAt:expires}
 	if s.store!=nil { if err:=s.store.SaveSession(r.Context(),session); err!=nil { writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"session_persistence_failed"}); return } }
  s.mu.Lock();s.sessions[id]=session;devicePeer:=s.online[claims.DeviceID];s.mu.Unlock()
-	if err:=devicePeer.write(r.Context(),SignalMessage{Type:"session.request",SessionID:id,Payload:map[string]any{"client_id":claims.Subject,"expires_at":expires}});err!=nil{s.deleteSession(id);writeJSON(w,http.StatusBadGateway,map[string]string{"error":"device_unreachable"});return}
+	if err:=devicePeer.write(r.Context(),SignalMessage{Type:"session.request",SessionID:id,Payload:map[string]any{"client_id":claims.Subject,"expires_at":expires,"ice_servers":s.iceServers()}});err!=nil{s.deleteSession(id);writeJSON(w,http.StatusBadGateway,map[string]string{"error":"device_unreachable"});return}
 	writeJSON(w,http.StatusCreated,CreateSessionResponse{SessionID:id,ClientToken:clientToken,ExpiresAt:expires,ICEServers:s.iceServers()})
 }
 func(s *Server)clientSocket(w http.ResponseWriter,r *http.Request){
