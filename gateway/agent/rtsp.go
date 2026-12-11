@@ -4,6 +4,7 @@ import (
  "context"
  "errors"
  "fmt"
+ "encoding/hex"
  "sync"
 
  "github.com/bluenviron/gortsplib/v4"
@@ -28,7 +29,9 @@ func newRTSPMedia(ctx context.Context,source string) (*rtspMedia,error) {
  var h264 *format.H264
  media:=desc.FindFormat(&h264)
  if media==nil { c.Close(); return nil,errors.New("RTSP source has no H.264 video track; H.265/transcoding is not enabled in this gateway build") }
- track,err:=webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType:webrtc.MimeTypeH264,ClockRate:90000,SDPFmtpLine:"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"},"oxita-video","oxita-gateway")
+ profile:="42e01f"
+ if len(h264.SPS)>=4 { profile=hex.EncodeToString(h264.SPS[1:4]) }
+ track,err:=webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType:webrtc.MimeTypeH264,ClockRate:90000,SDPFmtpLine:"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id="+profile},"oxita-video","oxita-gateway")
  if err!=nil { c.Close(); return nil,err }
  result:=&rtspMedia{client:c,track:track}
  if _,err=c.Setup(desc.BaseURL,media,0,0); err!=nil { c.Close(); return nil,fmt.Errorf("setup RTSP video track: %w",err) }
@@ -37,7 +40,9 @@ func newRTSPMedia(ctx context.Context,source string) (*rtspMedia,error) {
   if !closed { _=track.WriteRTP(pkt) }
  })
  if _,err=c.Play(nil); err!=nil { c.Close(); return nil,fmt.Errorf("start RTSP playback: %w",err) }
- go func(){ select{case <-ctx.Done(): result.Close(); case <-c.Wait(): result.Close()} }()
+ done:=make(chan error,1)
+ go func(){done<-c.Wait()}()
+ go func(){select{case <-ctx.Done(): result.Close(); case <-done: result.Close()}}()
  return result,nil
 }
 func (m *rtspMedia) Track() *webrtc.TrackLocalStaticRTP { return m.track }
