@@ -1,10 +1,11 @@
-# Signaling API — Current MVP
+# Signaling API — Development MVP
 
-This describes the first signaling-service implementation. It is a development milestone, not a production-ready control plane. The registry and sessions are in-memory and are lost on process restart.
+The service now uses PostgreSQL for durable device credentials and active session records when configured. It remains a development milestone, not a production-ready control plane. Online WebSocket presence is process-local; a multi-instance deployment still needs shared presence/routing.
 
 ## 1. Configuration
 
 Required:
+- `DATABASE_URL`: PostgreSQL connection string. The service refuses to start without it and applies the initial schema automatically.
 - `OXITA_P2P_ENROLLMENT_KEY`: high-entropy secret used only by a trusted provisioning backend to enroll devices.
 - `OXITA_P2P_SESSION_SIGNING_KEY`: separate high-entropy HS256 key shared with the VMS authorization service.
 
@@ -33,7 +34,7 @@ Request:
 
 Allowed endpoint types: `camera`, `gateway`.
 
-Response includes the generated opaque `device_id` and a high-entropy `device_token`. The raw token is returned only at enrollment; the service stores only its SHA-256 hash. Store the token securely on the endpoint. The current MVP stores device records in memory, so restarting the service invalidates all enrolled devices.
+Response includes the generated opaque `device_id` and a high-entropy `device_token`. The raw token is returned only at enrollment; PostgreSQL stores only its SHA-256 hash. Device records survive signaling-process restarts. Online presence is re-established when endpoints reconnect.
 
 The enrollment key must never be embedded in firmware, desktop or mobile apps. Enrollment must be performed by a trusted provisioning/VMS backend.
 
@@ -108,10 +109,10 @@ No ICE servers are returned when none are configured. Never expose a permanent T
 
 ## 9. Known MVP limitations
 
-- In-memory device/session registry; restart loses registrations and active sessions.
-- No database, cluster coordination, multi-instance routing or durable audit log.
-- Expired sessions are periodically cleaned in the single process; this is not distributed cleanup.
-- Token rotation/revocation is process-local and not durable because the registry is in memory.
+- PostgreSQL persists device records, token hashes and session records; online WebSocket presence remains in-memory and requires device reconnect after service restart.
+- No multi-instance presence/routing, distributed session coordination, durable audit log or database-backed rate limiting.
+- Expired sessions are removed by the service and by periodic PostgreSQL cleanup; multi-instance workers are not coordinated.
+- Token rotation/revocation is persisted, but no customer-facing device management API or operator audit workflow exists yet.
 - No native WebRTC media implementation in firmware, gateway, desktop or mobile.
 - No built-in TURN server; coturn must be separately operated.
 - No production TLS, rate limiting, abuse controls, tenant quotas or observability stack.
