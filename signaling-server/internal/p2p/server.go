@@ -56,6 +56,8 @@ func(s *Server)Handler()http.Handler{
 	mux:=http.NewServeMux()
 	mux.HandleFunc("POST /v1/devices/enroll",s.enroll)
 	mux.HandleFunc("GET /v1/devices/{deviceID}/ws",s.deviceSocket)
+	mux.HandleFunc("POST /v1/devices/{deviceID}/rotate-token",s.rotateDeviceToken)
+	mux.HandleFunc("DELETE /v1/devices/{deviceID}",s.revokeDevice)
 	mux.HandleFunc("POST /v1/sessions",s.createSession)
 	mux.HandleFunc("GET /v1/sessions/{sessionID}/ws",s.clientSocket)
 	mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,_ *http.Request){writeJSON(w,http.StatusOK,map[string]string{"status":"ok","service":"oxita-p2p"})})
@@ -74,6 +76,26 @@ func(s *Server)enroll(w http.ResponseWriter,r *http.Request){
 	device:=Device{ID:id,TenantID:req.TenantID,DisplayName:req.DisplayName,EndpointType:req.EndpointType,CreatedAt:time.Now().UTC()}
 	s.mu.Lock();s.devices[id]=deviceRecord{Device:device,TokenHash:hashToken(token)};s.mu.Unlock()
 	writeJSON(w,http.StatusCreated,EnrollResponse{Device:device,Token:token})
+}
+func(s *Server)rotateDeviceToken(w http.ResponseWriter,r *http.Request){
+	id:=r.PathValue("deviceID");oldToken:=bearer(r.Header.Get("Authorization"))
+	s.mu.Lock();record,ok:=s.devices[id]
+	if !ok||oldToken==""||!secureEqual(hashToken(oldToken),record.TokenHash){s.mu.Unlock();writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"unauthorized"});return}
+	newToken,err:=randomToken(32);if err!=nil{s.mu.Unlock();writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"token_generation_failed"});return}
+	record.TokenHash=hashToken(newToken);s.devices[id]=record
+	for sessionID,session:=range s.sessions{if session.DeviceID==id{delete(s.sessions,sessionID)}}
+	s.mu.Unlock()
+	writeJSON(w,http.StatusOK,map[string]string{"device_token":newToken})
+}
+func(s *Server)revokeDevice(w http.ResponseWriter,r *http.Request){
+	if s.enrollmentKey==""||!secureEqual(bearer(r.Header.Get("Authorization")),s.enrollmentKey){writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"unauthorized"});return}
+	id:=r.PathValue("deviceID");s.mu.Lock()
+	if _,ok:=s.devices[id];!ok{s.mu.Unlock();writeJSON(w,http.StatusNotFound,map[string]string{"error":"device_not_found"});return}
+	delete(s.devices,id);peer:=s.online[id];delete(s.online,id)
+	for sessionID,session:=range s.sessions{if session.DeviceID==id{delete(s.sessions,sessionID)}}
+	s.mu.Unlock()
+	if peer!=nil{_ = peer.conn.Close(websocket.StatusPolicyViolation,"device revoked")}
+	writeJSON(w,http.StatusOK,map[string]string{"status":"revoked","device_id":id})
 }
 func(s *Server)deviceSocket(w http.ResponseWriter,r *http.Request){
 	id:=r.PathValue("deviceID");token:=bearer(r.Header.Get("Authorization"))
@@ -113,10 +135,10 @@ func(s *Server)clientSocket(w http.ResponseWriter,r *http.Request){
 	s.mu.Lock();session:=s.sessions[id]
 	if session==nil||time.Now().After(session.ExpiresAt)||token==""||!secureEqual(hashToken(token),session.ClientHash){s.mu.Unlock();writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"invalid_or_expired_session"});return}
 	if s.online[session.DeviceID]==nil{s.mu.Unlock();writeJSON(w,http.StatusConflict,map[string]string{"error":"device_offline"});return}
-	session.clientMu.RLock();alreadyConnected:=session.Client!=nil;session.clientMu.RUnlock()
-	if alreadyConnected{s.mu.Unlock();writeJSON(w,http.StatusConflict,map[string]string{"error":"session_client_already_connected"});return}
-	conn,err:=websocket.Accept(w,r,nil);if err!=nil{s.mu.Unlock();return};conn.SetReadLimit(maxSignalBytes)
-	client:=&peer{conn:conn};session.clientMu.Lock();session.Client=client;session.clientMu.Unlock();s.mu.Unlock()
+	session.clientMu.Lock()
+	if session.Client!=nil{session.clientMu.Unlock();s.mu.Unlock();writeJSON(w,http.StatusConflict,map[string]string{"error":"session_client_already_connected"});return}
+	conn,err:=websocket.Accept(w,r,nil);if err!=nil{session.clientMu.Unlock();s.mu.Unlock();return};conn.SetReadLimit(maxSignalBytes)
+	client:=&peer{conn:conn};session.Client=client;session.clientMu.Unlock();s.mu.Unlock()
 	defer func(){session.clientMu.Lock();if session.Client==client{session.Client=nil};session.clientMu.Unlock();_ = conn.Close(websocket.StatusNormalClosure,"client disconnected")}()
 	for{_,data,err:=conn.Read(r.Context());if err!=nil{return};var msg SignalMessage
 		if json.Unmarshal(data,&msg)!=nil||msg.SessionID!=id||!validSignalType(msg.Type){continue}
