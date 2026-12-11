@@ -18,14 +18,28 @@ func main() {
 	if addr == "" {
 		addr = ":8080"
 	}
+	p2pServer := p2p.NewFromEnv()
 	server := &http.Server{
 		Addr: addr,
-		Handler: p2p.NewFromEnv().Handler(),
+		Handler: p2pServer.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout: 60 * time.Second,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case now := <-ticker.C:
+				// Remove expired sessions even when no new sessions are being created.
+				p2pServer.DeleteExpiredSessions(now)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
 	go func() {
 		log.Printf("Oxita P2P signaling service listening on %s", addr)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
