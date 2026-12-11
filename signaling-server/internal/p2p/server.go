@@ -1,0 +1,132 @@
+package p2p
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+	"github.com/coder/websocket"
+)
+const maxSignalBytes=64<<10
+const sessionTTL=5*time.Minute
+type deviceRecord struct { Device Device; TokenHash string }
+type peer struct { conn *websocket.Conn; mu sync.Mutex }
+func(p *peer)write(ctx context.Context,value any)error{
+	p.mu.Lock();defer p.mu.Unlock()
+	data,err:=json.Marshal(value);if err!=nil{return err}
+	return p.conn.Write(ctx,websocket.MessageText,data)
+}
+type sessionRecord struct{
+	ID string
+	TenantID string
+	DeviceID string
+	ClientHash string
+	ExpiresAt time.Time
+	clientMu sync.RWMutex
+	Client *peer
+}
+func(s *sessionRecord)writeClient(ctx context.Context,msg SignalMessage){
+	s.clientMu.RLock();client:=s.Client;s.clientMu.RUnlock()
+	if client!=nil { _=client.write(ctx,msg) }
+}
+type Server struct{
+	enrollmentKey string
+	sessionKey string
+	stunURLs []string
+	turnURLs []string
+	turnSecret string
+	mu sync.RWMutex
+	devices map[string]deviceRecord
+	online map[string]*peer
+	sessions map[string]*sessionRecord
+}
+func NewFromEnv()*Server{
+	return &Server{enrollmentKey:os.Getenv("OXITA_P2P_ENROLLMENT_KEY"),sessionKey:os.Getenv("OXITA_P2P_SESSION_SIGNING_KEY"),stunURLs:splitCSV(os.Getenv("OXITA_P2P_STUN_URLS")),turnURLs:splitCSV(os.Getenv("OXITA_P2P_TURN_URLS")),turnSecret:os.Getenv("OXITA_P2P_TURN_SHARED_SECRET"),devices:map[string]deviceRecord{},online:map[string]*peer{},sessions:map[string]*sessionRecord{}}
+}
+func splitCSV(value string)[]string{var out []string;for _,item:=range strings.Split(value,","){if item=strings.TrimSpace(item);item!=""{out=append(out,item)}};return out}
+func(s *Server)Handler()http.Handler{
+	mux:=http.NewServeMux()
+	mux.HandleFunc("POST /v1/devices/enroll",s.enroll)
+	mux.HandleFunc("GET /v1/devices/{deviceID}/ws",s.deviceSocket)
+	mux.HandleFunc("POST /v1/sessions",s.createSession)
+	mux.HandleFunc("GET /v1/sessions/{sessionID}/ws",s.clientSocket)
+	mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,_ *http.Request){writeJSON(w,http.StatusOK,map[string]string{"status":"ok","service":"oxita-p2p"})})
+	mux.HandleFunc("GET /readyz",func(w http.ResponseWriter,_ *http.Request){if s.enrollmentKey==""||s.sessionKey==""{writeJSON(w,http.StatusServiceUnavailable,map[string]string{"status":"not_configured"});return};writeJSON(w,http.StatusOK,map[string]string{"status":"ready","service":"oxita-p2p"})})
+	return securityHeaders(mux)
+}
+func(s *Server)enroll(w http.ResponseWriter,r *http.Request){
+	if s.enrollmentKey==""||!secureEqual(bearer(r.Header.Get("Authorization")),s.enrollmentKey){writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"unauthorized"});return}
+	r.Body=http.MaxBytesReader(w,r.Body,8192)
+	var req EnrollRequest
+	if err:=json.NewDecoder(r.Body).Decode(&req);err!=nil{writeJSON(w,http.StatusBadRequest,map[string]string{"error":"invalid_json"});return}
+	req.TenantID=strings.TrimSpace(req.TenantID);req.DisplayName=strings.TrimSpace(req.DisplayName)
+	if req.TenantID==""||req.DisplayName==""||(req.EndpointType!=EndpointCamera&&req.EndpointType!=EndpointGateway){writeJSON(w,http.StatusBadRequest,map[string]string{"error":"tenant_id, display_name and valid endpoint_type are required"});return}
+	id,err:=randomToken(18);if err!=nil{writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"id_generation_failed"});return}
+	token,err:=randomToken(32);if err!=nil{writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"token_generation_failed"});return}
+	device:=Device{ID:id,TenantID:req.TenantID,DisplayName:req.DisplayName,EndpointType:req.EndpointType,CreatedAt:time.Now().UTC()}
+	s.mu.Lock();s.devices[id]=deviceRecord{Device:device,TokenHash:hashToken(token)};s.mu.Unlock()
+	writeJSON(w,http.StatusCreated,EnrollResponse{Device:device,Token:token})
+}
+func(s *Server)deviceSocket(w http.ResponseWriter,r *http.Request){
+	id:=r.PathValue("deviceID");token:=bearer(r.Header.Get("Authorization"))
+	s.mu.RLock();record,ok:=s.devices[id];s.mu.RUnlock()
+	if !ok||token==""||!secureEqual(hashToken(token),record.TokenHash){writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"unauthorized"});return}
+	conn,err:=websocket.Accept(w,r,nil);if err!=nil{return};conn.SetReadLimit(maxSignalBytes)
+	p:=&peer{conn:conn};s.mu.Lock();old:=s.online[id];s.online[id]=p;s.mu.Unlock()
+	if old!=nil{_ = old.conn.Close(websocket.StatusPolicyViolation,"device reconnected")}
+	defer func(){s.mu.Lock();if s.online[id]==p{delete(s.online,id)};s.mu.Unlock();_ = conn.Close(websocket.StatusNormalClosure,"device disconnected")}()
+	for{
+		_,data,err:=conn.Read(r.Context());if err!=nil{return}
+		var msg SignalMessage
+		if json.Unmarshal(data,&msg)!=nil||!validSignalType(msg.Type)||msg.SessionID==""{continue}
+		s.mu.RLock();session:=s.sessions[msg.SessionID];s.mu.RUnlock()
+		if session==nil||session.DeviceID!=id||time.Now().After(session.ExpiresAt){continue}
+		session.writeClient(r.Context(),msg)
+	}
+}
+func(s *Server)createSession(w http.ResponseWriter,r *http.Request){
+	claims,err:=parseSessionGrant(bearer(r.Header.Get("Authorization")),s.sessionKey)
+	if err!=nil||!hasScope(claims.Scopes,"media:view"){writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"valid VMS media:view grant required"});return}
+	s.mu.RLock();device,ok:=s.devices[claims.DeviceID];online:=s.online[claims.DeviceID]!=nil;s.mu.RUnlock()
+	if !ok||device.Device.TenantID!=claims.TenantID{writeJSON(w,http.StatusNotFound,map[string]string{"error":"device_not_found"});return}
+	if !online{writeJSON(w,http.StatusConflict,map[string]string{"error":"device_offline"});return}
+	id,err:=randomToken(18);if err!=nil{writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"id_generation_failed"});return}
+	clientToken,err:=randomToken(32);if err!=nil{writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"token_generation_failed"});return}
+	expires:=time.Now().Add(sessionTTL)
+	session:=&sessionRecord{ID:id,TenantID:claims.TenantID,DeviceID:claims.DeviceID,ClientHash:hashToken(clientToken),ExpiresAt:expires}
+	s.mu.Lock();s.sessions[id]=session;devicePeer:=s.online[claims.DeviceID];s.mu.Unlock()
+	if err:=devicePeer.write(r.Context(),SignalMessage{Type:"session.request",SessionID:id,Payload:map[string]any{"client_id":claims.Subject,"expires_at":expires}});err!=nil{s.mu.Lock();delete(s.sessions,id);s.mu.Unlock();writeJSON(w,http.StatusBadGateway,map[string]string{"error":"device_unreachable"});return}
+	writeJSON(w,http.StatusCreated,CreateSessionResponse{SessionID:id,ClientToken:clientToken,ExpiresAt:expires,ICEServers:s.iceServers()})
+}
+func(s *Server)clientSocket(w http.ResponseWriter,r *http.Request){
+	id:=r.PathValue("sessionID");token:=bearer(r.Header.Get("Authorization"))
+	s.mu.Lock();session:=s.sessions[id]
+	if session==nil||time.Now().After(session.ExpiresAt)||token==""||!secureEqual(hashToken(token),session.ClientHash){s.mu.Unlock();writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"invalid_or_expired_session"});return}
+	if s.online[session.DeviceID]==nil{s.mu.Unlock();writeJSON(w,http.StatusConflict,map[string]string{"error":"device_offline"});return}
+	conn,err:=websocket.Accept(w,r,nil);if err!=nil{s.mu.Unlock();return};conn.SetReadLimit(maxSignalBytes)
+	client:=&peer{conn:conn};session.clientMu.Lock();session.Client=client;session.clientMu.Unlock();s.mu.Unlock()
+	defer func(){session.clientMu.Lock();if session.Client==client{session.Client=nil};session.clientMu.Unlock();_ = conn.Close(websocket.StatusNormalClosure,"client disconnected")}()
+	for{_,data,err:=conn.Read(r.Context());if err!=nil{return};var msg SignalMessage
+		if json.Unmarshal(data,&msg)!=nil||msg.SessionID!=id||!validSignalType(msg.Type){continue}
+		s.mu.RLock();target:=s.online[session.DeviceID];s.mu.RUnlock();if target==nil{return}
+		if target.write(r.Context(),msg)!=nil{return}
+	}
+}
+func(s *Server)iceServers()[]ICEServer{
+	var result []ICEServer
+	if len(s.stunURLs)>0{result=append(result,ICEServer{URLs:s.stunURLs})}
+	if len(s.turnURLs)>0&&s.turnSecret!=""{expiry:=time.Now().Add(10*time.Minute).Unix();username:=fmt.Sprintf("%d:oxita",expiry);mac:=hmac.New(sha256.New,[]byte(s.turnSecret));_,_=mac.Write([]byte(username));result=append(result,ICEServer{URLs:s.turnURLs,Username:username,Credential:base64.StdEncoding.EncodeToString(mac.Sum(nil))})}
+	return result
+}
+func validSignalType(value string)bool{switch value{case "session.offer","session.answer","session.ice_candidate","session.connected","session.failed","session.close":return true;default:return false}}
+func randomToken(size int)(string,error){data:=make([]byte,size);if _,err:=rand.Read(data);err!=nil{return "",err};return base64.RawURLEncoding.EncodeToString(data),nil}
+func writeJSON(w http.ResponseWriter,status int,value any){w.Header().Set("Content-Type","application/json");w.Header().Set("Cache-Control","no-store");w.WriteHeader(status);_ = json.NewEncoder(w).Encode(value)}
+func securityHeaders(next http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){w.Header().Set("X-Content-Type-Options","nosniff");next.ServeHTTP(w,r)})}
