@@ -17,3 +17,8 @@ func (s *Server) deleteExpiredSessions(now time.Time) {
 	}
 	s.mu.Unlock()
 }
+
+// DeleteExpiredSessions removes sessions whose authorization window has elapsed.
+func (s *Server) DeleteExpiredSessions(now time.Time) {
+	s.deleteExpiredSessions(now)
+}
