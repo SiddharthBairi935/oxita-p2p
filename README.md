@@ -28,6 +28,7 @@ See [architecture](docs/architecture.md), [protocol draft](docs/protocol-v1.md),
 - [x] WebSocket signaling relay for offer/answer/ICE and session lifecycle messages.
 - [x] Optional STUN configuration and coturn REST shared-secret credential generation.
 - [x] PostgreSQL-backed device registry and session records, automatic initial schema creation, token rotation/revocation persistence, and expiry cleanup.
+- [x] Linux gateway agent foundation: reconnecting authenticated endpoint, RTSP H.264 ingest, Pion WebRTC offer/answer and ICE signaling, and container build.
 - [x] Go SDK helpers for authenticated device and VMS client signaling connections.
 - [x] Unit tests, Go race test/vet/build CI, non-root container and local coturn compose example.
 
@@ -35,10 +36,10 @@ See [architecture](docs/architecture.md), [protocol draft](docs/protocol-v1.md),
 
 - PostgreSQL persists device records and active session authorization data; live WebSocket presence is process-local and endpoints must reconnect after a signaling restart.
 - No multi-instance presence/routing, database-backed rate limiting or durable audit trail yet.
-- The signaling relay does not carry video itself. Firmware/gateway/client media endpoints still need WebRTC implementation and integration.
+- The signaling relay does not carry video itself. The Linux gateway now has an H.264 RTSP-to-WebRTC path, but it has not yet been validated against a physical camera or remote client. The gateway currently requires H.264; H.265 transcoding and audio are not implemented.
 - coturn is a separate service and the sample compose file is for local development only.
 - Native firmware implementation is blocked on the target SoC, SDK, OS, encoder and resource budget.
-- Gateway RTSP ingestion/media bridging, VMS integration, C++/Dart SDKs, native firmware and physical network interoperability remain outstanding.
+- VMS integration, C++/Dart WebRTC clients, native firmware, multi-camera gateway management, H.265/audio support and physical network interoperability remain outstanding.
 
 ## Run locally
 
