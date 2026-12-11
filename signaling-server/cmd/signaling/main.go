@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log"
 	"net/http"
@@ -49,10 +50,19 @@ func main() {
 		}
 	}()
 	go func() {
+		cert,key := os.Getenv("TLS_CERT_FILE"),os.Getenv("TLS_KEY_FILE")
 		log.Printf("Oxita P2P signaling service listening on %s", addr)
-		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("HTTP server failed: %v", err)
+		var err error
+		if cert!="" && key!="" {
+			server.TLSConfig=&tls.Config{MinVersion:tls.VersionTLS13}
+			err=server.ListenAndServeTLS(cert,key)
+		} else if cert!="" || key!="" {
+			log.Fatal("TLS_CERT_FILE and TLS_KEY_FILE must be configured together")
+		} else {
+			log.Printf("WARNING: serving plain HTTP; use TLS termination or configure TLS_CERT_FILE/TLS_KEY_FILE")
+			err=server.ListenAndServe()
 		}
+		if err!=nil && !errors.Is(err,http.ErrServerClosed){log.Fatalf("HTTP server failed: %v",err)}
 	}()
 	<-ctx.Done()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
