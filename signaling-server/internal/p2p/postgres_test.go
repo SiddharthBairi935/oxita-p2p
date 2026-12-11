@@ -23,5 +23,12 @@ func TestPostgresStoreIntegration(t *testing.T) {
  for _,got:=range devices { if got.Device.ID==id { foundDevice=got.TokenHash==d.TokenHash } }
  for _,got:=range sessions { if got.ID==s.ID { foundSession=got.ClientHash==s.ClientHash } }
  if !foundDevice||!foundSession { t.Fatalf("persistence roundtrip failed: device=%v session=%v",foundDevice,foundSession) }
- if err=store.DeleteSession(ctx,s.ID); err!=nil { t.Fatal(err) }
+ rotated:=d; rotated.TokenHash=hashToken("rotated-secret")
+ if err=store.RotateDevice(ctx,rotated); err!=nil { t.Fatal(err) }
+ devices,sessions,err=store.Load(ctx); if err!=nil { t.Fatal(err) }
+ foundDevice,foundSession=false,false
+ for _,got:=range devices { if got.Device.ID==id { foundDevice=got.TokenHash==rotated.TokenHash } }
+ for _,got:=range sessions { if got.ID==s.ID { foundSession=true } }
+ if !foundDevice||foundSession { t.Fatalf("rotation should persist new token and invalidate sessions: device=%v staleSession=%v",foundDevice,foundSession) }
+ if err=store.DeleteDevice(ctx,id); err!=nil { t.Fatal(err) }
 }
