@@ -71,6 +71,9 @@ func (p *PostgresStore) SaveDevice(ctx context.Context, d deviceRecord) error {
  d.Device.ID,d.Device.TenantID,d.Device.DisplayName,string(d.Device.EndpointType),d.Device.CreatedAt,d.TokenHash)
  return err
 }
+func (p *PostgresStore) DeleteDeviceSessions(ctx context.Context,id string) error {
+ _,err:=p.pool.Exec(ctx,`DELETE FROM p2p_sessions WHERE device_id=$1`,id); return err
+}
 func (p *PostgresStore) DeleteDevice(ctx context.Context,id string) error {
  _,err:=p.pool.Exec(ctx,`DELETE FROM p2p_devices WHERE device_id=$1`,id); return err
 }
