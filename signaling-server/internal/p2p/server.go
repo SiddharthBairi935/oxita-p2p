@@ -96,7 +96,7 @@ func(s *Server)rotateDeviceToken(w http.ResponseWriter,r *http.Request){
 	if !ok||oldToken==""||!secureEqual(hashToken(oldToken),record.TokenHash){s.mu.Unlock();writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"unauthorized"});return}
 	newToken,err:=randomToken(32);if err!=nil{s.mu.Unlock();writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"token_generation_failed"});return}
 	record.TokenHash=hashToken(newToken)
-	if s.store!=nil { if err:=s.store.SaveDevice(r.Context(),record); err!=nil { s.mu.Unlock(); writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"device_persistence_failed"}); return } }
+	if s.store!=nil { if err:=s.store.RotateDevice(r.Context(),record); err!=nil { s.mu.Unlock(); writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"device_persistence_failed"}); return } }
 	s.devices[id]=record
 	for sessionID,session:=range s.sessions{if session.DeviceID==id{delete(s.sessions,sessionID)}}
 	s.mu.Unlock()
