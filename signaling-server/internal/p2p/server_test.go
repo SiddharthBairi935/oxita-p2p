@@ -2,6 +2,7 @@ package p2p
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -65,4 +66,16 @@ func TestRateLimitRejectsExcessRequests(t *testing.T){
  second:=httptest.NewRecorder();handler.ServeHTTP(second,httptest.NewRequest(http.MethodPost,"/test",nil))
  if first.Code!=http.StatusNoContent{t.Fatalf("first status=%d",first.Code)}
  if second.Code!=http.StatusTooManyRequests{t.Fatalf("second status=%d",second.Code)}
+}
+
+func TestSessionBuffersSignalingUntilViewerConnects(t *testing.T){
+ session:=&sessionRecord{}
+ message:=SignalMessage{Type:"session.offer",SessionID:"session-1",Payload:map[string]string{"sdp":"offer"}}
+ session.writeClient(context.Background(),message)
+ if len(session.pending)!=1 || session.pending[0].Type!="session.offer"{t.Fatalf("pending signaling was not buffered: %#v",session.pending)}
+}
+func TestSessionPendingSignalingQueueIsBounded(t *testing.T){
+ session:=&sessionRecord{}
+ for i:=0;i<200;i++{session.writeClient(context.Background(),SignalMessage{Type:"session.ice_candidate",SessionID:"session-1"})}
+ if len(session.pending)!=128{t.Fatalf("pending queue length=%d, want 128",len(session.pending))}
 }
