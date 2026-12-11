@@ -96,7 +96,7 @@ No ICE servers are returned when none are configured. Never expose a permanent T
 
 - In-memory device/session registry; restart loses registrations and active sessions.
 - No database, cluster coordination, multi-instance routing or durable audit log.
-- No automatic cleanup worker yet; expired sessions are rejected but retained until process restart.
+- No periodic cleanup worker yet; expired sessions are rejected and opportunistically removed when a new session is created.
 - No device token rotation/revocation endpoint yet.
 - No native WebRTC media implementation in firmware, gateway, desktop or mobile.
 - No built-in TURN server; coturn must be separately operated.
