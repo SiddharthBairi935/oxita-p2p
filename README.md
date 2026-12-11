@@ -27,6 +27,7 @@ See [architecture](docs/architecture.md), [protocol draft](docs/protocol-v1.md),
 - [x] Short-lived session creation and client token.
 - [x] WebSocket signaling relay for offer/answer/ICE and session lifecycle messages.
 - [x] Optional STUN configuration and coturn REST shared-secret credential generation.
+- [x] Go SDK helpers for authenticated device and VMS client signaling connections.
 - [x] Unit tests, Go race test/vet/build CI, non-root container and local coturn compose example.
 
 ## Important MVP limitations
