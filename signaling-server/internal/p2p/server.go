@@ -72,7 +72,7 @@ func(s *Server)Handler()http.Handler{
 	mux.HandleFunc("POST /v1/sessions",s.createSession)
 	mux.HandleFunc("GET /v1/sessions/{sessionID}/ws",s.clientSocket)
 	mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,_ *http.Request){writeJSON(w,http.StatusOK,map[string]string{"status":"ok","service":"oxita-p2p"})})
-	mux.HandleFunc("GET /readyz",func(w http.ResponseWriter,_ *http.Request){if s.enrollmentKey==""||s.sessionKey==""{writeJSON(w,http.StatusServiceUnavailable,map[string]string{"status":"not_configured"});return};writeJSON(w,http.StatusOK,map[string]string{"status":"ready","service":"oxita-p2p"})})
+	mux.HandleFunc("GET /readyz",func(w http.ResponseWriter,_ *http.Request){if s.enrollmentKey==""||s.sessionKey==""||s.store==nil{writeJSON(w,http.StatusServiceUnavailable,map[string]string{"status":"not_configured_or_database_unavailable"});return};writeJSON(w,http.StatusOK,map[string]string{"status":"ready","service":"oxita-p2p","persistence":"postgresql"})})
 	return securityHeaders(mux)
 }
 func(s *Server)enroll(w http.ResponseWriter,r *http.Request){
