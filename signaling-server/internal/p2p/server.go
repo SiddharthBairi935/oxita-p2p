@@ -32,10 +32,12 @@ type sessionRecord struct{
 	ExpiresAt time.Time
 	clientMu sync.RWMutex
 	Client *peer
+	pending []SignalMessage
 }
 func(s *sessionRecord)writeClient(ctx context.Context,msg SignalMessage){
-	s.clientMu.RLock();client:=s.Client;s.clientMu.RUnlock()
-	if client!=nil { _=client.write(ctx,msg) }
+	s.clientMu.Lock();client:=s.Client
+	if client==nil { s.pending=append(s.pending,msg); s.clientMu.Unlock(); return }
+	s.clientMu.Unlock(); _=client.write(ctx,msg)
 }
 type Server struct{
 	enrollmentKey string
@@ -157,7 +159,8 @@ func(s *Server)clientSocket(w http.ResponseWriter,r *http.Request){
 	session.clientMu.Lock()
 	if session.Client!=nil{session.clientMu.Unlock();s.mu.Unlock();writeJSON(w,http.StatusConflict,map[string]string{"error":"session_client_already_connected"});return}
 	conn,err:=websocket.Accept(w,r,nil);if err!=nil{session.clientMu.Unlock();s.mu.Unlock();return};conn.SetReadLimit(maxSignalBytes)
-	client:=&peer{conn:conn};session.Client=client;session.clientMu.Unlock();s.mu.Unlock()
+	client:=&peer{conn:conn};session.Client=client;pending:=session.pending;session.pending=nil;session.clientMu.Unlock();s.mu.Unlock()
+	for _,queued:=range pending { if err:=client.write(r.Context(),queued); err!=nil { _=conn.Close(websocket.StatusInternalError,"pending signaling delivery failed"); return } }
 	defer func(){session.clientMu.Lock();if session.Client==client{session.Client=nil};session.clientMu.Unlock();_ = conn.Close(websocket.StatusNormalClosure,"client disconnected")}()
 	for{_,data,err:=conn.Read(r.Context());if err!=nil{return};var msg SignalMessage
 		if json.Unmarshal(data,&msg)!=nil||msg.SessionID!=id||!validSignalType(msg.Type){continue}
