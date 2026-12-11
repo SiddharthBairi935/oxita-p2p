@@ -2,6 +2,7 @@ package p2p
 
 import (
 	"context"
+	"errors"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -47,9 +48,20 @@ type Server struct{
 	devices map[string]deviceRecord
 	online map[string]*peer
 	sessions map[string]*sessionRecord
+	store *PostgresStore
 }
 func NewFromEnv()*Server{
 	return &Server{enrollmentKey:os.Getenv("OXITA_P2P_ENROLLMENT_KEY"),sessionKey:os.Getenv("OXITA_P2P_SESSION_SIGNING_KEY"),stunURLs:splitCSV(os.Getenv("OXITA_P2P_STUN_URLS")),turnURLs:splitCSV(os.Getenv("OXITA_P2P_TURN_URLS")),turnSecret:os.Getenv("OXITA_P2P_TURN_SHARED_SECRET"),devices:map[string]deviceRecord{},online:map[string]*peer{},sessions:map[string]*sessionRecord{}}
+}
+func (s *Server) ConfigureStore(ctx context.Context, store *PostgresStore) error {
+ if store == nil { return ErrStoreNotConfigured }
+ devices,sessions,err:=store.Load(ctx); if err!=nil { return err }
+ s.mu.Lock()
+ for _,d:=range devices { s.devices[d.Device.ID]=d }
+ for _,session:=range sessions { s.sessions[session.ID]=session }
+ s.store=store
+ s.mu.Unlock()
+ return nil
 }
 func splitCSV(value string)[]string{var out []string;for _,item:=range strings.Split(value,","){if item=strings.TrimSpace(item);item!=""{out=append(out,item)}};return out}
 func(s *Server)Handler()http.Handler{
@@ -74,7 +86,9 @@ func(s *Server)enroll(w http.ResponseWriter,r *http.Request){
 	id,err:=randomToken(18);if err!=nil{writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"id_generation_failed"});return}
 	token,err:=randomToken(32);if err!=nil{writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"token_generation_failed"});return}
 	device:=Device{ID:id,TenantID:req.TenantID,DisplayName:req.DisplayName,EndpointType:req.EndpointType,CreatedAt:time.Now().UTC()}
-	s.mu.Lock();s.devices[id]=deviceRecord{Device:device,TokenHash:hashToken(token)};s.mu.Unlock()
+ record:=deviceRecord{Device:device,TokenHash:hashToken(token)}
+ if s.store!=nil { if err:=s.store.SaveDevice(r.Context(),record); err!=nil { writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"device_persistence_failed"}); return } }
+ s.mu.Lock();s.devices[id]=record;s.mu.Unlock()
 	writeJSON(w,http.StatusCreated,EnrollResponse{Device:device,Token:token})
 }
 func(s *Server)rotateDeviceToken(w http.ResponseWriter,r *http.Request){
@@ -82,7 +96,9 @@ func(s *Server)rotateDeviceToken(w http.ResponseWriter,r *http.Request){
 	s.mu.Lock();record,ok:=s.devices[id]
 	if !ok||oldToken==""||!secureEqual(hashToken(oldToken),record.TokenHash){s.mu.Unlock();writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"unauthorized"});return}
 	newToken,err:=randomToken(32);if err!=nil{s.mu.Unlock();writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"token_generation_failed"});return}
-	record.TokenHash=hashToken(newToken);s.devices[id]=record
+	record.TokenHash=hashToken(newToken)
+	if s.store!=nil { if err:=s.store.SaveDevice(r.Context(),record); err!=nil { s.mu.Unlock(); writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"device_persistence_failed"}); return } }
+	s.devices[id]=record
 	for sessionID,session:=range s.sessions{if session.DeviceID==id{delete(s.sessions,sessionID)}}
 	s.mu.Unlock()
 	writeJSON(w,http.StatusOK,map[string]string{"device_token":newToken})
@@ -91,6 +107,7 @@ func(s *Server)revokeDevice(w http.ResponseWriter,r *http.Request){
 	if s.enrollmentKey==""||!secureEqual(bearer(r.Header.Get("Authorization")),s.enrollmentKey){writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"unauthorized"});return}
 	id:=r.PathValue("deviceID");s.mu.Lock()
 	if _,ok:=s.devices[id];!ok{s.mu.Unlock();writeJSON(w,http.StatusNotFound,map[string]string{"error":"device_not_found"});return}
+	if s.store!=nil { if err:=s.store.DeleteDevice(r.Context(),id); err!=nil { s.mu.Unlock(); writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"device_persistence_failed"}); return } }
 	delete(s.devices,id);peer:=s.online[id];delete(s.online,id)
 	for sessionID,session:=range s.sessions{if session.DeviceID==id{delete(s.sessions,sessionID)}}
 	s.mu.Unlock()
@@ -126,8 +143,9 @@ func(s *Server)createSession(w http.ResponseWriter,r *http.Request){
 	clientToken,err:=randomToken(32);if err!=nil{writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"token_generation_failed"});return}
 	expires:=time.Now().Add(sessionTTL)
 	session:=&sessionRecord{ID:id,TenantID:claims.TenantID,DeviceID:claims.DeviceID,ClientHash:hashToken(clientToken),ExpiresAt:expires}
-	s.mu.Lock();s.sessions[id]=session;devicePeer:=s.online[claims.DeviceID];s.mu.Unlock()
-	if err:=devicePeer.write(r.Context(),SignalMessage{Type:"session.request",SessionID:id,Payload:map[string]any{"client_id":claims.Subject,"expires_at":expires}});err!=nil{s.mu.Lock();delete(s.sessions,id);s.mu.Unlock();writeJSON(w,http.StatusBadGateway,map[string]string{"error":"device_unreachable"});return}
+	if s.store!=nil { if err:=s.store.SaveSession(r.Context(),session); err!=nil { writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"session_persistence_failed"}); return } }
+ s.mu.Lock();s.sessions[id]=session;devicePeer:=s.online[claims.DeviceID];s.mu.Unlock()
+	if err:=devicePeer.write(r.Context(),SignalMessage{Type:"session.request",SessionID:id,Payload:map[string]any{"client_id":claims.Subject,"expires_at":expires}});err!=nil{s.deleteSession(id);writeJSON(w,http.StatusBadGateway,map[string]string{"error":"device_unreachable"});return}
 	writeJSON(w,http.StatusCreated,CreateSessionResponse{SessionID:id,ClientToken:clientToken,ExpiresAt:expires,ICEServers:s.iceServers()})
 }
 func(s *Server)clientSocket(w http.ResponseWriter,r *http.Request){
