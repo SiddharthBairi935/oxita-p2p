@@ -29,3 +29,21 @@ func TestEnrollRejectsUnknownEndpointType(t *testing.T){
 	rec:=httptest.NewRecorder();s.Handler().ServeHTTP(rec,req)
 	if rec.Code!=http.StatusBadRequest{t.Fatalf("status=%d",rec.Code)}
 }
+
+func TestRotateDeviceTokenInvalidatesOldToken(t *testing.T){
+	s:=testServer();body:=[]byte(`{"tenant_id":"tenant-a","display_name":"Camera","endpoint_type":"camera"}`)
+	req:=httptest.NewRequest(http.MethodPost,"/v1/devices/enroll",bytes.NewReader(body));req.Header.Set("Authorization","Bearer test-enrollment-secret")
+	rec:=httptest.NewRecorder();s.Handler().ServeHTTP(rec,req);var enrolled EnrollResponse
+	if err:=json.Unmarshal(rec.Body.Bytes(),&enrolled);err!=nil{t.Fatal(err)}
+	rotate:=httptest.NewRequest(http.MethodPost,"/v1/devices/"+enrolled.Device.ID+"/rotate-token",nil);rotate.SetPathValue("deviceID",enrolled.Device.ID);rotate.Header.Set("Authorization","Bearer "+enrolled.Token)
+	rotated:=httptest.NewRecorder();s.Handler().ServeHTTP(rotated,rotate);if rotated.Code!=http.StatusOK{t.Fatalf("rotation status=%d body=%s",rotated.Code,rotated.Body.String())}
+	var result map[string]string;if err:=json.Unmarshal(rotated.Body.Bytes(),&result);err!=nil{t.Fatal(err)}
+	if result["device_token"]==""||result["device_token"]==enrolled.Token{t.Fatal("rotation did not issue a new token")}
+	s.mu.RLock();stored:=s.devices[enrolled.Device.ID];s.mu.RUnlock()
+	if stored.TokenHash!=hashToken(result["device_token"]){t.Fatal("new token hash not stored")}
+}
+func TestRevokeDeviceRequiresEnrollmentCredential(t *testing.T){
+	s:=testServer();s.devices["device-1"]=deviceRecord{Device:Device{ID:"device-1"},TokenHash:hashToken("device-token")}
+	req:=httptest.NewRequest(http.MethodDelete,"/v1/devices/device-1",nil);req.SetPathValue("deviceID","device-1")
+	rec:=httptest.NewRecorder();s.Handler().ServeHTTP(rec,req);if rec.Code!=http.StatusUnauthorized{t.Fatalf("status=%d",rec.Code)}
+}
