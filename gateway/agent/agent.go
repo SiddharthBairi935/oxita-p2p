@@ -92,7 +92,13 @@ func (a *Agent) serveSession(parent context.Context,conn *websocket.Conn,request
 	peer,err:=newWebRTCPeer(iceServers,media)
  if err!=nil { fail(err); return }
  defer peer.Close()
- 
+ peer.OnStateChange(func(state string){
+  if state=="connected" || state=="failed" {
+   c,cancelCtx:=context.WithTimeout(ctx,2*time.Second); defer cancelCtx()
+   msgType:="session.connected"; if state=="failed" { msgType="session.failed" }
+   _=a.send(c,conn,client.SignalMessage{Type:msgType,SessionID:request.SessionID,Payload:map[string]string{"state":state}})
+  }
+ })
  offer,err:=peer.CreateOffer(ctx)
  if err!=nil { fail(err); return }
  if err=a.send(ctx,conn,client.SignalMessage{Type:"session.offer",SessionID:request.SessionID,Payload:map[string]string{"sdp":offer}}); err!=nil { return }
