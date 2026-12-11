@@ -5,6 +5,10 @@ fingerprint
 use-auth-secret
 static-auth-secret=REPLACE_WITH_OXITA_P2P_TURN_SHARED_SECRET
 realm=turn.example.com
+# If the host is behind NAT, set external-ip=PUBLIC_IP/PRIVATE_IP.
+# external-ip=203.0.113.10/172.20.0.2
+user-quota=12
+total-quota=1000
 server-name=turn.example.com
 cert=/run/tls/fullchain.pem
 pkey=/run/tls/privkey.pem
@@ -16,6 +20,5 @@ no-loopback-peers
 stale-nonce
 no-tlsv1
 no-tlsv1_1
-no-stdout-log
 log-file=stdout
 simple-log
