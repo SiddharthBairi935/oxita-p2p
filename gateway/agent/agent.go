@@ -107,6 +107,7 @@ func (a *Agent) serveSession(parent context.Context,conn *websocket.Conn,request
  for {
   select {
   case <-ctx.Done(): return
+  case mediaErr:=<-media.Done(): if ctx.Err()==nil { fail(mediaErr) }; return
   case <-state.done: return
   case msg:=<-state.messages:
    switch msg.Type {
