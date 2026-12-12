@@ -107,3 +107,30 @@ func (p *PostgresStore) DeleteAllSessions(ctx context.Context) error {
 func (p *PostgresStore) Ping(ctx context.Context) error {
 	return p.pool.Ping(ctx)
 }
+
+ // AllowRate atomically enforces a fixed-window limit shared by all signaling
+ // replicas using this PostgreSQL database.
+ func (p *PostgresStore) AllowRate(ctx context.Context, key string, limit int, window time.Duration) (bool, error) {
+  var count int
+  err := p.pool.QueryRow(ctx, `
+   INSERT INTO p2p_rate_limits(rate_key, window_started_at, request_count)
+   VALUES($1, NOW(), 1)
+   ON CONFLICT(rate_key) DO UPDATE SET
+    window_started_at = CASE
+     WHEN p2p_rate_limits.window_started_at <= NOW() - ($2 * INTERVAL '1 microsecond') THEN NOW()
+     ELSE p2p_rate_limits.window_started_at
+    END,
+    request_count = CASE
+     WHEN p2p_rate_limits.window_started_at <= NOW() - ($2 * INTERVAL '1 microsecond') THEN 1
+     ELSE p2p_rate_limits.request_count + 1
+    END
+   RETURNING request_count
+  `, key, window.Microseconds()).Scan(&count)
+  if err != nil { return false, err }
+  return count <= limit, nil
+ }
+
+ func (p *PostgresStore) DeleteOldRateLimits(ctx context.Context, olderThan time.Time) error {
+  _, err := p.pool.Exec(ctx, `DELETE FROM p2p_rate_limits WHERE window_started_at < $1`, olderThan)
+  return err
+ }
