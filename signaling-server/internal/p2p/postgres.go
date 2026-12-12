@@ -5,6 +5,7 @@ import (
  "errors"
  "time"
 
+ "github.com/jackc/pgx/v5"
  "github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -81,6 +82,12 @@ CREATE TABLE IF NOT EXISTS p2p_signal_queue (
  attempts INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS p2p_signal_queue_delivery_idx ON p2p_signal_queue(target_instance_id,claimed_until,message_id);
+CREATE TABLE IF NOT EXISTS p2p_tenant_quotas (
+ tenant_id TEXT PRIMARY KEY,
+ device_limit INTEGER NOT NULL CHECK (device_limit BETWEEN 1 AND 1000000),
+ session_limit INTEGER NOT NULL CHECK (session_limit BETWEEN 1 AND 1000000),
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 `)
  return err
 }
@@ -113,10 +120,12 @@ func (p *PostgresStore) SaveDevice(ctx context.Context, d deviceRecord, tenantLi
  if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, d.Device.TenantID); err != nil { return err }
  var exists bool
  if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM p2p_devices WHERE device_id=$1 AND revoked_at IS NULL)`, d.Device.ID).Scan(&exists); err != nil { return err }
- if !exists && tenantLimit > 0 {
+ effectiveLimit:=tenantLimit
+ if err=tx.QueryRow(ctx,`SELECT device_limit FROM p2p_tenant_quotas WHERE tenant_id=$1`,d.Device.TenantID).Scan(&effectiveLimit); err!=nil && err!=pgx.ErrNoRows { return err } else if err==pgx.ErrNoRows { effectiveLimit=tenantLimit }
+ if !exists && effectiveLimit > 0 {
   var count int
   if err = tx.QueryRow(ctx, `SELECT COUNT(*) FROM p2p_devices WHERE tenant_id=$1 AND revoked_at IS NULL`, d.Device.TenantID).Scan(&count); err != nil { return err }
-  if count >= tenantLimit { return ErrTenantQuotaExceeded }
+  if count >= effectiveLimit { return ErrTenantQuotaExceeded }
  }
  _, err = tx.Exec(ctx, `INSERT INTO p2p_devices(device_id,tenant_id,display_name,endpoint_type,created_at,token_hash,revoked_at)
  VALUES($1,$2,$3,$4,$5,$6,NULL) ON CONFLICT(device_id) DO UPDATE SET tenant_id=EXCLUDED.tenant_id,display_name=EXCLUDED.display_name,endpoint_type=EXCLUDED.endpoint_type,token_hash=EXCLUDED.token_hash,revoked_at=NULL`,
@@ -137,10 +146,12 @@ func (p *PostgresStore) SaveSession(ctx context.Context,s *sessionRecord, tenant
  if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, s.TenantID); err != nil { return err }
  var exists bool
  if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM p2p_sessions WHERE session_id=$1)`, s.ID).Scan(&exists); err != nil { return err }
- if !exists && tenantLimit > 0 {
+ effectiveLimit:=tenantLimit
+ if err=tx.QueryRow(ctx,`SELECT session_limit FROM p2p_tenant_quotas WHERE tenant_id=$1`,s.TenantID).Scan(&effectiveLimit); err!=nil && err!=pgx.ErrNoRows { return err } else if err==pgx.ErrNoRows { effectiveLimit=tenantLimit }
+ if !exists && effectiveLimit > 0 {
   var count int
   if err = tx.QueryRow(ctx, `SELECT COUNT(*) FROM p2p_sessions WHERE tenant_id=$1 AND expires_at > NOW()`, s.TenantID).Scan(&count); err != nil { return err }
-  if count >= tenantLimit { return ErrTenantQuotaExceeded }
+  if count >= effectiveLimit { return ErrTenantQuotaExceeded }
  }
  _, err = tx.Exec(ctx, `INSERT INTO p2p_sessions(session_id,tenant_id,device_id,client_hash,expires_at,owner_instance_id)
  VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(session_id) DO UPDATE SET client_hash=EXCLUDED.client_hash,expires_at=EXCLUDED.expires_at,owner_instance_id=EXCLUDED.owner_instance_id`,
@@ -212,4 +223,26 @@ func (p *PostgresStore) WriteAudit(ctx context.Context, event AuditEvent) error 
  VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,COALESCE($8,NOW()))`,
  event.Action,event.ActorKind,event.ActorID,event.TenantID,event.DeviceID,event.SessionID,string(metadata),event.OccurredAt)
  return err
+}
+
+type TenantUsage struct {
+ TenantID string `json:"tenant_id"`
+ Devices int `json:"devices"`
+ ActiveSessions int `json:"active_sessions"`
+ DeviceLimit int `json:"device_limit"`
+ SessionLimit int `json:"session_limit"`
+}
+func (p *PostgresStore) SetTenantQuota(ctx context.Context,tenantID string,deviceLimit,sessionLimit int) error {
+ _,err:=p.pool.Exec(ctx,`INSERT INTO p2p_tenant_quotas(tenant_id,device_limit,session_limit,updated_at) VALUES($1,$2,$3,NOW())
+ ON CONFLICT(tenant_id) DO UPDATE SET device_limit=EXCLUDED.device_limit,session_limit=EXCLUDED.session_limit,updated_at=NOW()`,tenantID,deviceLimit,sessionLimit)
+ return err
+}
+func (p *PostgresStore) TenantUsage(ctx context.Context,tenantID string,defaultDevices,defaultSessions int)(TenantUsage,error){
+ usage:=TenantUsage{TenantID:tenantID,DeviceLimit:defaultDevices,SessionLimit:defaultSessions}
+ err:=p.pool.QueryRow(ctx,`SELECT device_limit,session_limit FROM p2p_tenant_quotas WHERE tenant_id=$1`,tenantID).Scan(&usage.DeviceLimit,&usage.SessionLimit)
+ if err!=nil && err!=pgx.ErrNoRows{return usage,err}
+ err=p.pool.QueryRow(ctx,`SELECT COUNT(*) FILTER (WHERE revoked_at IS NULL) FROM p2p_devices WHERE tenant_id=$1`,tenantID).Scan(&usage.Devices)
+ if err!=nil{return usage,err}
+ err=p.pool.QueryRow(ctx,`SELECT COUNT(*) FROM p2p_sessions WHERE tenant_id=$1 AND expires_at>NOW()`,tenantID).Scan(&usage.ActiveSessions)
+ return usage,err
 }
