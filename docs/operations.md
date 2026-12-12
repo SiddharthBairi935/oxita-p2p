@@ -1,5 +1,14 @@
 # P2P deployment and operations
 
+## Prepare production TLS and TURN
+
+Before starting the production Compose stack:
+
+1. Copy the coturn template: `cp deploy/coturn/turnserver.conf.example deploy/coturn/turnserver.conf`.
+2. Replace its shared secret with the exact value in `OXITA_P2P_TURN_SHARED_SECRET`, and set the public TURN realm/server name.
+3. Ensure `TLS_CERT_DIR` contains `fullchain.pem` and `privkey.pem`; the certificate must cover the P2P and TURN DNS names.
+4. Keep the populated `.env` and `turnserver.conf` out of Git.
+
 ## Multi-instance signaling
 
 All signaling replicas must share one PostgreSQL database. The production Compose stack places Caddy in front of the signaling service. Caddy cookie affinity reduces cross-instance hops, but correctness does not depend on it: viewer WebSockets can attach to any replica and the service updates the client route in PostgreSQL.
