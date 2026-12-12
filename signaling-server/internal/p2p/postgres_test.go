@@ -23,6 +23,18 @@ func TestPostgresStoreIntegration(t *testing.T) {
  if err=store.SaveSession(ctx,s,1,"test-instance"); err!=nil { t.Fatal(err) }
  extraSession:=&sessionRecord{ID:id+"-session-over",TenantID:d.Device.TenantID,DeviceID:id,ClientHash:hashToken("other-client"),ExpiresAt:time.Now().Add(time.Minute)}
  if err=store.SaveSession(ctx,extraSession,1,"test-instance"); err!=ErrTenantQuotaExceeded { t.Fatalf("session quota error=%v, want ErrTenantQuotaExceeded",err) }
+ // Presence leases are connection-specific: stale disconnects must not erase
+ // a replacement connection registered by another instance.
+ connectionID:="connection-a"
+ if err=store.RegisterPresence(ctx,id,"instance-a",connectionID,30*time.Second); err!=nil { t.Fatal(err) }
+ presence,err:=store.LookupPresence(ctx,id); if err!=nil || presence.InstanceID!="instance-a" { t.Fatalf("presence=%#v err=%v",presence,err) }
+ if err=store.RegisterPresence(ctx,id,"instance-b","connection-b",30*time.Second); err!=nil { t.Fatal(err) }
+ if err=store.RemovePresence(ctx,id,"instance-a",connectionID); err!=nil { t.Fatal(err) }
+ presence,err=store.LookupPresence(ctx,id); if err!=nil || presence.InstanceID!="instance-b" || presence.ConnectionID!="connection-b" { t.Fatalf("stale disconnect removed replacement presence: %#v err=%v",presence,err) }
+ refreshed,err:=store.RefreshPresence(ctx,id,"instance-b","connection-b",30*time.Second); if err!=nil || !refreshed { t.Fatalf("presence refresh=%v err=%v",refreshed,err) }
+ if err=store.EnqueueSignal(ctx,"instance-b","device",id,s.ID,SignalMessage{Type:"session.request",SessionID:s.ID}); err!=nil { t.Fatal(err) }
+ queued,err:=store.ClaimSignals(ctx,"instance-b",10,5*time.Second); if err!=nil || len(queued)!=1 || queued[0].Message.Type!="session.request" { t.Fatalf("queued=%#v err=%v",queued,err) }
+ if err=store.AckSignal(ctx,queued[0].ID); err!=nil { t.Fatal(err) }
  if err=store.WriteAudit(ctx,AuditEvent{Action:"test.audit",ActorKind:"test",TenantID:d.Device.TenantID,DeviceID:id,Metadata:[]byte(`{"source":"integration-test"}`)}); err!=nil { t.Fatal(err) }
  var auditCount int
  if err=store.pool.QueryRow(ctx,`SELECT COUNT(*) FROM p2p_audit_events WHERE action='test.audit' AND device_id=$1`,id).Scan(&auditCount); err!=nil { t.Fatal(err) }
