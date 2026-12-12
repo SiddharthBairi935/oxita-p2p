@@ -206,6 +206,15 @@ func(s *Server)rateLimit(max int,window time.Duration,next http.HandlerFunc)http
   if parsed,_,err:=net.SplitHostPort(host);err==nil{host=parsed}
   pattern:=r.Pattern; if pattern==""{pattern=r.URL.Path}; key:=r.Method+":"+pattern+":"+host
   now:=time.Now()
+  if s.store!=nil {
+   ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second)
+   allowed,err:=s.store.AllowRate(ctx,key,max,window)
+   cancel()
+   if err!=nil { writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"rate_limit_store_unavailable"});return }
+   if !allowed { writeJSON(w,http.StatusTooManyRequests,map[string]string{"error":"rate_limit_exceeded"});return }
+   next(w,r)
+   return
+  }
   s.rateMu.Lock()
   if s.rate==nil{s.rate=map[string]rateWindow{}}
   entry:=s.rate[key]
