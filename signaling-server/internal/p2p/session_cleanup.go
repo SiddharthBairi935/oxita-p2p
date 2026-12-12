@@ -28,8 +28,11 @@ func (s *Server) terminateSession(session *sessionRecord, reason string) {
 	device := s.online[session.DeviceID]
 	s.mu.RUnlock()
 	if device != nil {
-		_ = device.write(ctx, message)
-	}
+  _ = device.write(ctx,message)
+ } else if s.store!=nil {
+  presence,err:=s.store.LookupPresence(ctx,session.DeviceID)
+  if err==nil && presence.InstanceID!=s.instanceID { _=s.store.EnqueueSignal(ctx,presence.InstanceID,"device",session.DeviceID,session.ID,message) }
+ }
 
 	session.clientMu.RLock()
 	client := session.Client
