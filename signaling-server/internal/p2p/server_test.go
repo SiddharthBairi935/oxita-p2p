@@ -79,3 +79,32 @@ func TestSessionPendingSignalingQueueIsBounded(t *testing.T){
  for i:=0;i<200;i++{session.writeClient(context.Background(),SignalMessage{Type:"session.ice_candidate",SessionID:"session-1"})}
  if len(session.pending)!=128{t.Fatalf("pending queue length=%d, want 128",len(session.pending))}
 }
+
+func TestSignalTypesAreDirectional(t *testing.T) {
+	for _, typ := range []string{"session.offer", "session.connected", "session.failed", "session.close", "session.ice_candidate"} {
+		if !validDeviceSignalType(typ) { t.Errorf("device should be allowed to send %s", typ) }
+	}
+	for _, typ := range []string{"session.answer", "session.close", "session.ice_candidate"} {
+		if !validClientSignalType(typ) { t.Errorf("client should be allowed to send %s", typ) }
+	}
+	for _, typ := range []string{"session.offer", "session.connected", "session.failed"} {
+		if validClientSignalType(typ) { t.Errorf("client must not impersonate device with %s", typ) }
+	}
+	if validDeviceSignalType("session.answer") { t.Error("device must not send viewer answer messages") }
+}
+
+func TestDeleteExpiredSessionsRemovesExpiredAndKeepsLiveSessions(t *testing.T) {
+	s := testServer()
+	now := time.Now().UTC()
+	expired := &sessionRecord{ID: "expired", DeviceID: "device-1", ExpiresAt: now.Add(-time.Second)}
+	live := &sessionRecord{ID: "live", DeviceID: "device-1", ExpiresAt: now.Add(time.Minute)}
+	s.sessions[expired.ID] = expired
+	s.sessions[live.ID] = live
+
+	s.DeleteExpiredSessions(now)
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if _, ok := s.sessions[expired.ID]; ok { t.Fatal("expired session remained in memory") }
+	if _, ok := s.sessions[live.ID]; !ok { t.Fatal("live session was removed") }
+}
