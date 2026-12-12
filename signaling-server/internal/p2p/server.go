@@ -270,6 +270,7 @@ func(s *Server) deliverClusterSignal(ctx context.Context,item ClusterSignal) err
   s.mu.RLock(); session:=s.sessions[item.SessionID]; s.mu.RUnlock()
   if session==nil { return errors.New("target session is not owned by this instance") }
   session.writeClient(ctx,item.Message)
+  if item.Message.Type=="session.close" || item.Message.Type=="session.failed" { s.deleteSession(item.SessionID) }
   return nil
  default: return errors.New("unknown signaling queue target kind")
  }
