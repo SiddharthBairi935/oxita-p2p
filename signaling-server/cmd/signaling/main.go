@@ -20,6 +20,9 @@ func main() {
 		addr = ":8080"
 	}
 	p2pServer := p2p.NewFromEnv()
+	if err := p2pServer.ValidateConfig(); err != nil {
+		log.Fatalf("P2P configuration is invalid: %v", err)
+	}
 	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
 		storeCtx, storeCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		store, err := p2p.OpenPostgresStore(storeCtx, dsn)
