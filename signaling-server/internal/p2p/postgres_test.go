@@ -22,6 +22,14 @@ func TestPostgresStoreIntegration(t *testing.T) {
  if err=store.SaveDevice(ctx,other,1); err!=ErrTenantQuotaExceeded { t.Fatalf("device quota error=%v, want ErrTenantQuotaExceeded",err) }
  s:=&sessionRecord{ID:id+"-session",TenantID:d.Device.TenantID,DeviceID:id,ClientHash:hashToken("client-secret"),ExpiresAt:time.Now().Add(time.Minute)}
  if err=store.SaveSession(ctx,s,1,"test-instance"); err!=nil { t.Fatal(err) }
+ // A viewer may connect to a different signaling replica than the session creator.
+ if err=store.EnqueueSignal(ctx,"test-instance","client",s.ID,s.ID,SignalMessage{Type:"session.offer",SessionID:s.ID});err!=nil{t.Fatal(err)}
+ attached,err:=store.AttachSessionClient(ctx,s.ID,"viewer-instance","viewer-connection",30*time.Second);if err!=nil||!attached{t.Fatalf("viewer attach=%v err=%v",attached,err)}
+ route,err:=store.GetSessionRoute(ctx,s.ID);if err!=nil||route.ClientInstanceID!="viewer-instance"{t.Fatalf("viewer route=%#v err=%v",route,err)}
+ ownerQueue,err:=store.ClaimSignals(ctx,"test-instance",10,5*time.Second);if err!=nil||len(ownerQueue)!=0{t.Fatalf("owner queue should have moved to viewer: %#v err=%v",ownerQueue,err)}
+ viewerQueue,err:=store.ClaimSignals(ctx,"viewer-instance",10,5*time.Second);if err!=nil||len(viewerQueue)!=1{t.Fatalf("viewer queue=%#v err=%v",viewerQueue,err)}
+ if err=store.AckSignal(ctx,viewerQueue[0].ID);err!=nil{t.Fatal(err)}
+ if err=store.ClearSessionClient(ctx,s.ID,"viewer-instance","viewer-connection","test-instance");err!=nil{t.Fatal(err)}
  extraSession:=&sessionRecord{ID:id+"-session-over",TenantID:d.Device.TenantID,DeviceID:id,ClientHash:hashToken("other-client"),ExpiresAt:time.Now().Add(time.Minute)}
  if err=store.SaveSession(ctx,extraSession,1,"test-instance"); err!=ErrTenantQuotaExceeded { t.Fatalf("session quota error=%v, want ErrTenantQuotaExceeded",err) }
  // Presence leases are connection-specific: stale disconnects must not erase
