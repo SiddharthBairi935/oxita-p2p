@@ -103,3 +103,7 @@ func (p *PostgresStore) DeleteAllSessions(ctx context.Context) error {
 	_, err := p.pool.Exec(ctx, `DELETE FROM p2p_sessions`)
 	return err
 }
+
+func (p *PostgresStore) Ping(ctx context.Context) error {
+	return p.pool.Ping(ctx)
+}
