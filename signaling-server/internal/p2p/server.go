@@ -34,6 +34,7 @@ type sessionRecord struct{
 	DeviceID string
 	ClientHash string
 	ExpiresAt time.Time
+	OwnerInstanceID string
 	clientMu sync.RWMutex
 	Client *peer
 	pending []SignalMessage
