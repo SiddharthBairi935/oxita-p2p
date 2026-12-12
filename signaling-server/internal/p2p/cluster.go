@@ -82,7 +82,7 @@ func (p *PostgresStore) ClaimSignals(ctx context.Context,instanceID string,limit
   WHERE target_instance_id=$1 AND expires_at>NOW()
    AND (claimed_until IS NULL OR claimed_until<NOW())
   ORDER BY message_id
-  FOR UPDATE SKIP LOCKED LIMIT $2
+  LIMIT $2 FOR UPDATE SKIP LOCKED
  )
  UPDATE p2p_signal_queue q SET claimed_until=NOW()+($3 * INTERVAL '1 microsecond'),attempts=attempts+1
  FROM picked WHERE q.message_id=picked.message_id
