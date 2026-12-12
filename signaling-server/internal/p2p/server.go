@@ -58,6 +58,23 @@ type Server struct{
 func NewFromEnv()*Server{
 	return &Server{enrollmentKey:os.Getenv("OXITA_P2P_ENROLLMENT_KEY"),sessionKey:os.Getenv("OXITA_P2P_SESSION_SIGNING_KEY"),stunURLs:splitCSV(os.Getenv("OXITA_P2P_STUN_URLS")),turnURLs:splitCSV(os.Getenv("OXITA_P2P_TURN_URLS")),turnSecret:os.Getenv("OXITA_P2P_TURN_SHARED_SECRET"),allowedOrigins:splitCSV(os.Getenv("OXITA_P2P_ALLOWED_ORIGINS")),rate:map[string]rateWindow{},devices:map[string]deviceRecord{},online:map[string]*peer{},sessions:map[string]*sessionRecord{}}
 }
+func (s *Server) ValidateConfig() error {
+	if len(s.enrollmentKey) < 32 {
+		return fmt.Errorf("OXITA_P2P_ENROLLMENT_KEY must contain at least 32 bytes")
+	}
+	if len(s.sessionKey) < 32 {
+		return fmt.Errorf("OXITA_P2P_SESSION_SIGNING_KEY must contain at least 32 bytes")
+	}
+	if len(s.turnURLs) > 0 && len(s.turnSecret) < 32 {
+		return fmt.Errorf("OXITA_P2P_TURN_SHARED_SECRET must contain at least 32 bytes when TURN URLs are configured")
+	}
+	for _, raw := range append(append([]string{}, s.stunURLs...), s.turnURLs...) {
+		if !(strings.HasPrefix(raw, "stun:") || strings.HasPrefix(raw, "stuns:") || strings.HasPrefix(raw, "turn:") || strings.HasPrefix(raw, "turns:")) {
+			return fmt.Errorf("unsupported ICE server URL scheme: %q", raw)
+		}
+	}
+	return nil
+}
 func (s *Server) ConfigureStore(ctx context.Context, store *PostgresStore) error {
  if store == nil { return ErrStoreNotConfigured }
  // Live peer connections and pending signaling queues are process-local. Never
