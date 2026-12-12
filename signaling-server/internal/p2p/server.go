@@ -291,7 +291,7 @@ func(s *Server) deliverClusterSignal(ctx context.Context,item ClusterSignal) err
   }
   if session==nil { return errors.New("target session is not available on this instance") }
   session.clientMu.RLock();client:=session.Client;session.clientMu.RUnlock()
-  if client==nil { return errors.New("viewer WebSocket is not connected to this instance") }
+  if client==nil { if item.Message.Type=="session.close" || item.Message.Type=="session.failed" { s.deleteSession(item.SessionID); return nil }; return errors.New("viewer WebSocket is not connected to this instance") }
   if err:=client.write(ctx,item.Message);err!=nil{return err}
   if item.Message.Type=="session.close" || item.Message.Type=="session.failed" { s.deleteSession(item.SessionID) }
   return nil
