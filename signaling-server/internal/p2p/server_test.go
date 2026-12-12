@@ -136,3 +136,36 @@ func TestValidateConfigRequiresTurnSecretWhenTurnIsEnabled(t *testing.T) {
 	s.turnSecret = "fedcba9876543210fedcba9876543210"
 	if err := s.ValidateConfig(); err != nil { t.Fatalf("valid TURN config rejected: %v", err) }
 }
+
+func TestDeviceDisconnectTerminatesItsSessions(t *testing.T) {
+	s := testServer()
+	connection := &peer{}
+	s.online["device-1"] = connection
+	s.sessions["session-1"] = &sessionRecord{ID: "session-1", DeviceID: "device-1"}
+	s.sessions["session-2"] = &sessionRecord{ID: "session-2", DeviceID: "device-1"}
+	s.sessions["other-session"] = &sessionRecord{ID: "other-session", DeviceID: "device-2"}
+
+	s.handleDeviceDisconnect("device-1", connection)
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.online["device-1"] != nil { t.Fatal("device remained online after disconnect") }
+	if _, ok := s.sessions["session-1"]; ok { t.Fatal("device session 1 survived disconnect") }
+	if _, ok := s.sessions["session-2"]; ok { t.Fatal("device session 2 survived disconnect") }
+	if _, ok := s.sessions["other-session"]; !ok { t.Fatal("unrelated device session was removed") }
+}
+
+func TestStaleDeviceDisconnectDoesNotTerminateReplacementSessions(t *testing.T) {
+	s := testServer()
+	oldConnection := &peer{}
+	newConnection := &peer{}
+	s.online["device-1"] = newConnection
+	s.sessions["session-1"] = &sessionRecord{ID: "session-1", DeviceID: "device-1"}
+
+	s.handleDeviceDisconnect("device-1", oldConnection)
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.online["device-1"] != newConnection { t.Fatal("replacement connection was removed") }
+	if _, ok := s.sessions["session-1"]; !ok { t.Fatal("replacement session was terminated by stale disconnect") }
+}
