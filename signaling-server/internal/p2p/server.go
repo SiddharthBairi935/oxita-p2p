@@ -165,7 +165,7 @@ func(s *Server)deviceSocket(w http.ResponseWriter,r *http.Request){
  connectionID,_:=randomToken(12)
  if s.store!=nil { ctx,cancel:=context.WithTimeout(r.Context(),3*time.Second); err:=s.store.RegisterPresence(ctx,id,s.instanceID,connectionID,30*time.Second); cancel(); if err!=nil { _=conn.Close(websocket.StatusInternalError,"presence registration failed"); return } }
  s.mu.Lock();old:=s.online[id];s.online[id]=p;s.mu.Unlock()
- if s.store!=nil { go s.refreshPresence(r.Context(),id,connectionID) }
+ if s.store!=nil { go s.refreshPresence(r.Context(),id,connectionID,p) }
 	if old!=nil{_ = old.conn.Close(websocket.StatusPolicyViolation,"device reconnected")}
 	defer func(){s.handleDeviceDisconnect(id,p,connectionID);_ = conn.Close(websocket.StatusNormalClosure,"device disconnected")}()
 	for{
@@ -239,12 +239,12 @@ func(s *Server)clientSocket(w http.ResponseWriter,r *http.Request){
 		if msg.Type=="session.close" || msg.Type=="session.failed" { s.deleteSession(id); return }
 	}
 }
-func(s *Server) refreshPresence(ctx context.Context,deviceID,connectionID string) {
+func(s *Server) refreshPresence(ctx context.Context,deviceID,connectionID string,connection *peer) {
  ticker:=time.NewTicker(10*time.Second); defer ticker.Stop()
  for { select { case <-ctx.Done(): return; case <-ticker.C:
   c,cancel:=context.WithTimeout(ctx,3*time.Second)
   ok,err:=s.store.RefreshPresence(c,deviceID,s.instanceID,connectionID,30*time.Second); cancel()
-  if err!=nil || !ok { s.mu.Lock(); if current:=s.online[deviceID]; current!=nil { /* socket loop will close on context or next failed operation */ }; s.mu.Unlock(); return }
+  if err!=nil || !ok { _=connection.conn.Close(websocket.StatusPolicyViolation,"device presence lease lost"); return }
  } }
 }
 func(s *Server) RunCluster(ctx context.Context) {
