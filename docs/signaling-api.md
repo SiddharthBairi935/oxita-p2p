@@ -112,19 +112,19 @@ No ICE servers are returned when none are configured. Never expose a permanent T
 
 ## 9. Audit events and tenant quotas
 
-The service creates `p2p_audit_events` and records enrollment, token rotation, revocation and session creation events without storing bearer tokens, SDP, ICE candidates, RTSP URLs or camera credentials. Audit persistence failures are logged and do not currently roll back the corresponding operation; this is operational visibility, not yet a tamper-evident compliance audit guarantee. Apply retention, export, alerting and restricted read access before production.
+Enrollment, token rotation, revocation and session lifecycle events are appended in the same PostgreSQL transaction as the corresponding device/session mutation. Each tenant has a serialized SHA-256 hash chain; update/delete is blocked by a database trigger except for the configured retention-maintenance transaction. Authenticated export and chain-verification endpoints are available. Legacy events created before hash-chain migration remain unchained. This is tamper-evident application logging, not a substitute for an independently anchored compliance archive.
 
-Device enrollment and active-session creation are serialized per tenant in PostgreSQL and enforce the configured caps. Exceeding a cap returns HTTP 429 with a typed quota error. These are service-level caps; customer-specific quota administration and usage APIs remain to be implemented.
+Device enrollment and active-session creation are serialized per tenant in PostgreSQL and enforce the configured caps. Exceeding a cap returns HTTP 429 with a typed quota error. Trusted administrators can set customer-specific limits with `PUT /v1/tenants/{tenantID}/quota` and inspect usage with `GET /v1/tenants/{tenantID}/usage`; both require the enrollment key and should be called only by the VMS backend.
 
 ## 10. Known MVP limitations
 
 - PostgreSQL persists device records, token hashes and session records; online WebSocket presence remains in-memory and requires device reconnect after service restart.
-- No multi-instance presence/routing or distributed session coordination. Audit events are persisted but best-effort; quota administration and audit export are not implemented.
+- Multi-instance presence and signaling routing use PostgreSQL leases and a durable at-least-once queue. TURN and external NAT interoperability still require deployment-specific tests.
 - Expired sessions are removed by the service and by periodic PostgreSQL cleanup; multi-instance workers are not coordinated.
 - Token rotation/revocation is persisted, but no customer-facing device management API or operator audit workflow exists yet.
-- No native WebRTC media implementation in firmware, gateway, desktop or mobile.
+- The Linux gateway implements RTP-to-WebRTC for H.264/H.265 and selected audio codecs; native firmware and VMS client media integration remain platform-specific.
 - No built-in TURN server; coturn must be separately operated.
-- No production TLS, rate limiting, abuse controls, tenant quotas or observability stack.
+- No complete production observability/alerting stack or independently anchored audit archive is included.
 - WebSocket browser-origin policy and browser authentication need an explicit deployment review.
 
 
@@ -155,7 +155,7 @@ A deployment is not validated until tested with:
 7. Expired/revoked tokens and concurrent viewer limits.
 8. Sustained multi-camera sessions with CPU, memory, bitrate and TURN bandwidth monitoring.
 
-No real-world NAT/TURN or physical-camera test has been run by this repository workflow.
+GitHub CI can exercise loopback and a local TURN relay when enabled; symmetric NAT/CGNAT, public TURN/TCP/TLS, cellular handover and physical cameras require external network/hardware acceptance.
 
 
 ## Multi-instance routing
