@@ -61,6 +61,14 @@ func (p *PostgresStore) GetSessionRoute(ctx context.Context, sessionID string) (
  err:=p.pool.QueryRow(ctx,`SELECT tenant_id,device_id,owner_instance_id,expires_at FROM p2p_sessions WHERE session_id=$1 AND expires_at>NOW()`,sessionID).Scan(&route.TenantID,&route.DeviceID,&route.OwnerInstanceID,&route.ExpiresAt)
  return route,err
 }
+type DeviceSessionRoute struct { SessionID string; OwnerInstanceID string }
+func (p *PostgresStore) SessionsForDevice(ctx context.Context,deviceID string)([]DeviceSessionRoute,error){
+ rows,err:=p.pool.Query(ctx,`SELECT session_id,owner_instance_id FROM p2p_sessions WHERE device_id=$1 AND expires_at>NOW()`,deviceID)
+ if err!=nil{return nil,err}; defer rows.Close()
+ result:=make([]DeviceSessionRoute,0)
+ for rows.Next(){var item DeviceSessionRoute;if err=rows.Scan(&item.SessionID,&item.OwnerInstanceID);err!=nil{return nil,err};result=append(result,item)}
+ return result,rows.Err()
+}
 func (p *PostgresStore) EnqueueSignal(ctx context.Context,targetInstance,targetKind,targetID,sessionID string,message SignalMessage) error {
  payload,err:=json.Marshal(message); if err!=nil{return err}
  _,err=p.pool.Exec(ctx,`INSERT INTO p2p_signal_queue(target_instance_id,target_kind,target_id,session_id,payload,expires_at)
