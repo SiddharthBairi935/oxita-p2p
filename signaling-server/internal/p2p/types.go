@@ -48,3 +48,16 @@ type SignalMessage struct {
 	SessionID string `json:"session_id"`
 	Payload any `json:"payload,omitempty"`
 }
+
+ 
+// AuditEvent contains identifiers and non-sensitive metadata only.
+type AuditEvent struct {
+ Action string
+ ActorKind string
+ ActorID string
+ TenantID string
+ DeviceID string
+ SessionID string
+ Metadata []byte
+ OccurredAt time.Time
+}
