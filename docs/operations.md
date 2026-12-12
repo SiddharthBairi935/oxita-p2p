@@ -36,7 +36,7 @@ The gateway forwards H.264/H.265 RTP and Opus/G.711/G.722 audio where supported 
 
 ## Network acceptance checklist
 
-CI includes a relay-only local coturn test. Before production, validate on actual customer networks:
+CI includes relay-only local coturn tests over UDP, TCP and TLS transports. Before production, validate on actual customer networks:
 - direct same-LAN and independent NAT paths;
 - symmetric NAT and CGNAT with TURN relay;
 - TURN/UDP, TURN/TCP and TURN/TLS on port 5349;
