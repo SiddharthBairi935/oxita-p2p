@@ -38,3 +38,13 @@ func TestGatewayCapacityDefaultsAndBounds(t *testing.T) {
  agent,err=New(cfg,nil);if err!=nil{t.Fatal(err)}
  if agent.maxConcurrentSessions!=3 || agent.maxConcurrentPerSource!=2 { t.Fatalf("capacity config total=%d perSource=%d",agent.maxConcurrentSessions,agent.maxConcurrentPerSource) }
 }
+
+func TestGatewaySessionReservationEnforcesGlobalAndPerSourceCaps(t *testing.T) {
+ cfg:=Config{SignalingURL:"https://p2p.example",DeviceID:"gateway-1",DeviceToken:"secret",RTSPURL:"rtsp://camera.local/live",MaxConcurrentSessions:2,MaxConcurrentPerSource:1}
+ gateway,err:=New(cfg,nil);if err!=nil{t.Fatal(err)}
+ first,created,ok:=gateway.reserveSession("s1","front");if !ok||!created||first==nil{t.Fatal("first source reservation should succeed")}
+ if _,_,ok=gateway.reserveSession("s2","front");ok{t.Fatal("per-source concurrency cap was not enforced")}
+ second,created,ok:=gateway.reserveSession("s3","rear");if !ok||!created||second==nil{t.Fatal("second camera reservation should succeed")}
+ if _,_,ok=gateway.reserveSession("s4","side");ok{t.Fatal("global gateway concurrency cap was not enforced")}
+ if _,created,ok=gateway.reserveSession("s1","front");!ok||created{t.Fatal("duplicate session request should not reserve a second slot")}
+}
