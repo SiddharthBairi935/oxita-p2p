@@ -105,6 +105,7 @@ func(s *Server)Handler()http.Handler{
 	mux.HandleFunc("DELETE /v1/devices/{deviceID}",s.rateLimit(10,time.Minute,s.revokeDevice))
 	mux.HandleFunc("PUT /v1/tenants/{tenantID}/quota",s.setTenantQuota)
 	mux.HandleFunc("GET /v1/tenants/{tenantID}/usage",s.getTenantUsage)
+	mux.HandleFunc("GET /v1/audit/events",s.exportAuditEvents)
 	mux.HandleFunc("POST /v1/sessions",s.rateLimit(60,time.Minute,s.createSession))
 	mux.HandleFunc("GET /v1/sessions/{sessionID}/ws",s.rateLimit(60,time.Minute,s.clientSocket))
 	mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,_ *http.Request){writeJSON(w,http.StatusOK,map[string]string{"status":"ok","service":"oxita-p2p"})})
@@ -124,7 +125,6 @@ func(s *Server)enroll(w http.ResponseWriter,r *http.Request){
  record:=deviceRecord{Device:device,TokenHash:hashToken(token)}
  if s.store!=nil { if err:=s.store.SaveDevice(r.Context(),record,s.tenantMaxDevices); err!=nil { if errors.Is(err,ErrTenantQuotaExceeded) { writeJSON(w,http.StatusTooManyRequests,map[string]string{"error":"tenant_device_quota_exceeded"}); return }; writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"device_persistence_failed"}); return } }
  s.mu.Lock();s.devices[id]=record;s.mu.Unlock()
- s.audit(r.Context(),AuditEvent{Action:"device.enrolled",ActorKind:"provisioner",TenantID:device.TenantID,DeviceID:device.ID})
 	writeJSON(w,http.StatusCreated,EnrollResponse{Device:device,Token:token})
 }
 func(s *Server)rotateDeviceToken(w http.ResponseWriter,r *http.Request){
@@ -141,7 +141,6 @@ func(s *Server)rotateDeviceToken(w http.ResponseWriter,r *http.Request){
 	s.mu.Unlock()
 	for _,session:=range invalidated{s.terminateSession(session,"device token rotated")}
 	if connected!=nil { _ = connected.conn.Close(websocket.StatusPolicyViolation,"device token rotated; reconnect required") }
- s.audit(r.Context(),AuditEvent{Action:"device.token_rotated",ActorKind:"device",TenantID:record.Device.TenantID,DeviceID:id})
 	writeJSON(w,http.StatusOK,map[string]string{"device_token":newToken})
 }
 func(s *Server)revokeDevice(w http.ResponseWriter,r *http.Request){
@@ -155,7 +154,6 @@ func(s *Server)revokeDevice(w http.ResponseWriter,r *http.Request){
 	s.mu.Unlock()
 	for _,session:=range invalidated{s.terminateSession(session,"device revoked")}
 	if peer!=nil{_ = peer.conn.Close(websocket.StatusPolicyViolation,"device revoked")}
- s.audit(r.Context(),AuditEvent{Action:"device.revoked",ActorKind:"provisioner",DeviceID:id})
 	writeJSON(w,http.StatusOK,map[string]string{"status":"revoked","device_id":id})
 }
 func(s *Server)deviceSocket(w http.ResponseWriter,r *http.Request){
@@ -212,7 +210,6 @@ func(s *Server)createSession(w http.ResponseWriter,r *http.Request){
  s.sessions[id]=session
  s.mu.Unlock()
  if err:=devicePeer.write(r.Context(),SignalMessage{Type:"session.request",SessionID:id,Payload:map[string]any{"client_id":claims.Subject,"source_id":sourceID,"expires_at":expires,"ice_servers":s.iceServers()}});err!=nil{s.deleteSession(id);writeJSON(w,http.StatusBadGateway,map[string]string{"error":"device_unreachable"});return}
- s.audit(r.Context(),AuditEvent{Action:"session.created",ActorKind:"vms",ActorID:claims.Subject,TenantID:claims.TenantID,DeviceID:claims.DeviceID,SessionID:id})
  writeJSON(w,http.StatusCreated,CreateSessionResponse{SessionID:id,ClientToken:clientToken,ExpiresAt:expires,ICEServers:s.iceServers()})
 }
 
