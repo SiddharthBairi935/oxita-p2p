@@ -4,7 +4,7 @@ Oxita's shared connectivity layer for native Oxita cameras, third-party camera g
 
 ## Status
 
-**Early development MVP — not production-ready.** The repository now contains a first authenticated signaling-service slice, but it is not yet a complete camera-to-VMS P2P video system.
+**Advanced development milestone — not yet production-certified.** The repository now contains a first authenticated signaling-service slice, but it is not yet a complete camera-to-VMS P2P video system.
 
 ## Architecture
 
@@ -62,10 +62,12 @@ go build ./cmd/signaling
 
 ## Production deployment
 
-The production Compose file runs PostgreSQL, the signaling API and coturn. To include an enrolled Linux RTSP gateway, populate the gateway values in `deploy/.env.prod.example` in a protected `.env` file and start the optional profile:
+The production Compose file runs PostgreSQL, a Caddy TLS/WebSocket proxy, the signaling API and coturn. Caddy uses cookie affinity so the session-creation POST and its viewer WebSocket reach the same signaling owner; VMS clients must preserve cookies between those requests. The signaling service can be scaled behind Caddy with `--scale signaling=3`. To include an enrolled Linux RTSP gateway, populate the gateway values in `deploy/.env.prod.example` in a protected `.env` file and start the optional profile:
 
 ```bash
 docker compose --env-file .env -f deploy/docker-compose.prod.yml up -d --build
+# Scale the signaling service behind the Caddy WebSocket/TLS proxy:
+docker compose --env-file .env -f deploy/docker-compose.prod.yml up -d --scale signaling=3
 docker compose --profile gateway --env-file .env -f deploy/docker-compose.prod.yml up -d --build
 ```
 
