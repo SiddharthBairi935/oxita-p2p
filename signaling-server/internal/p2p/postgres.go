@@ -98,3 +98,8 @@ func (p *PostgresStore) RotateDevice(ctx context.Context, d deviceRecord) error 
  _,err=tx.Exec(ctx,`DELETE FROM p2p_sessions WHERE device_id=$1`,d.Device.ID); if err!=nil{return err}
  return tx.Commit(ctx)
 }
+
+func (p *PostgresStore) DeleteAllSessions(ctx context.Context) error {
+	_, err := p.pool.Exec(ctx, `DELETE FROM p2p_sessions`)
+	return err
+}
