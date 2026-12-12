@@ -118,7 +118,7 @@ func(s *Server)enroll(w http.ResponseWriter,r *http.Request){
 	token,err:=randomToken(32);if err!=nil{writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"token_generation_failed"});return}
 	device:=Device{ID:id,TenantID:req.TenantID,DisplayName:req.DisplayName,EndpointType:req.EndpointType,CreatedAt:time.Now().UTC()}
  record:=deviceRecord{Device:device,TokenHash:hashToken(token)}
- if s.store!=nil { if err:=s.store.SaveDevice(r.Context(),record,s.tenantMaxDevices); err!=nil { writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"device_persistence_failed"}); return } }
+ if s.store!=nil { if err:=s.store.SaveDevice(r.Context(),record,s.tenantMaxDevices); err!=nil { if errors.Is(err,ErrTenantQuotaExceeded) { writeJSON(w,http.StatusTooManyRequests,map[string]string{"error":"tenant_device_quota_exceeded"}); return }; writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"device_persistence_failed"}); return } }
  s.mu.Lock();s.devices[id]=record;s.mu.Unlock()
  s.audit(r.Context(),AuditEvent{Action:"device.enrolled",ActorKind:"provisioner",TenantID:device.TenantID,DeviceID:device.ID})
 	writeJSON(w,http.StatusCreated,EnrollResponse{Device:device,Token:token})
@@ -188,7 +188,7 @@ func(s *Server)createSession(w http.ResponseWriter,r *http.Request){
  clientToken,err:=randomToken(32);if err!=nil{s.mu.Unlock();writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"token_generation_failed"});return}
  expires:=time.Now().Add(sessionTTL)
  session:=&sessionRecord{ID:id,TenantID:claims.TenantID,DeviceID:claims.DeviceID,ClientHash:hashToken(clientToken),ExpiresAt:expires}
- if s.store!=nil { if err:=s.store.SaveSession(r.Context(),session,s.tenantMaxSessions);err!=nil{s.mu.Unlock();writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"session_persistence_failed"});return} }
+ if s.store!=nil { if err:=s.store.SaveSession(r.Context(),session,s.tenantMaxSessions);err!=nil{s.mu.Unlock();if errors.Is(err,ErrTenantQuotaExceeded){writeJSON(w,http.StatusTooManyRequests,map[string]string{"error":"tenant_session_quota_exceeded"});return};writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"session_persistence_failed"});return} }
  s.sessions[id]=session
  s.mu.Unlock()
  if err:=devicePeer.write(r.Context(),SignalMessage{Type:"session.request",SessionID:id,Payload:map[string]any{"client_id":claims.Subject,"expires_at":expires,"ice_servers":s.iceServers()}});err!=nil{s.deleteSession(id);writeJSON(w,http.StatusBadGateway,map[string]string{"error":"device_unreachable"});return}
