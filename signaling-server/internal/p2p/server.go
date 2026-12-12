@@ -152,7 +152,7 @@ func(s *Server)deviceSocket(w http.ResponseWriter,r *http.Request){
 	conn,err:=websocket.Accept(w,r,&websocket.AcceptOptions{OriginPatterns:s.allowedOrigins});if err!=nil{return};conn.SetReadLimit(maxSignalBytes)
 	p:=&peer{conn:conn};s.mu.Lock();old:=s.online[id];s.online[id]=p;s.mu.Unlock()
 	if old!=nil{_ = old.conn.Close(websocket.StatusPolicyViolation,"device reconnected")}
-	defer func(){s.mu.Lock();if s.online[id]==p{delete(s.online,id)};s.mu.Unlock();_ = conn.Close(websocket.StatusNormalClosure,"device disconnected")}()
+	defer func(){s.handleDeviceDisconnect(id,p);_ = conn.Close(websocket.StatusNormalClosure,"device disconnected")}()
 	for{
 		_,data,err:=conn.Read(r.Context());if err!=nil{return}
 		var msg SignalMessage
