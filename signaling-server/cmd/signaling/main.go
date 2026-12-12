@@ -40,11 +40,19 @@ func main() {
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
+		cleanupTicker := time.NewTicker(5 * time.Minute)
+		defer cleanupTicker.Stop()
 		for {
 			select {
 			case now := <-ticker.C:
 				// Remove expired sessions even when no new sessions are being created.
 				p2pServer.DeleteExpiredSessions(now)
+			case <-cleanupTicker.C:
+				cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				if err := store.DeleteOldRateLimits(cleanupCtx, time.Now().Add(-2*time.Hour)); err != nil {
+					log.Printf("rate-limit cleanup failed: %v", err)
+				}
+				cleanupCancel()
 			case <-ctx.Done():
 				return
 			}
