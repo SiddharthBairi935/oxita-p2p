@@ -38,7 +38,20 @@ func TestPostgresStoreIntegration(t *testing.T) {
  if err=store.WriteAudit(ctx,AuditEvent{Action:"test.audit",ActorKind:"test",TenantID:d.Device.TenantID,DeviceID:id,Metadata:[]byte(`{"source":"integration-test"}`)}); err!=nil { t.Fatal(err) }
  var auditCount int
  if err=store.pool.QueryRow(ctx,`SELECT COUNT(*) FROM p2p_audit_events WHERE action='test.audit' AND device_id=$1`,id).Scan(&auditCount); err!=nil { t.Fatal(err) }
- if auditCount!=1 { t.Fatalf("audit event count=%d, want 1",auditCount) }
+ if auditCount<3 { t.Fatalf("audit event count=%d, expected transactional lifecycle events",auditCount) }
+ var hashedCount int
+ if err=store.pool.QueryRow(ctx,`SELECT COUNT(*) FROM p2p_audit_events WHERE device_id=$1 AND event_hash IS NOT NULL`,id).Scan(&hashedCount);err!=nil{t.Fatal(err)}
+ if hashedCount<3 { t.Fatalf("hash-chained audit rows=%d, expected at least 3",hashedCount) }
+ // Override the default tenant caps and verify the per-customer quota is used.
+ if err=store.SetTenantQuota(ctx,d.Device.TenantID,2,2);err!=nil{t.Fatal(err)}
+ if err=store.SaveDevice(ctx,other,1);err!=nil{t.Fatalf("tenant device override not applied: %v",err)}
+ third:=d;third.Device.ID=id+"-third"
+ if err=store.SaveDevice(ctx,third,1);err!=ErrTenantQuotaExceeded{t.Fatalf("tenant device quota error=%v, want ErrTenantQuotaExceeded",err)}
+ if err=store.SaveSession(ctx,extraSession,1,"test-instance");err!=nil{t.Fatalf("tenant session override not applied: %v",err)}
+ usage,err:=store.TenantUsage(ctx,d.Device.TenantID,1000,100);if err!=nil{t.Fatal(err)}
+ if usage.Devices!=2 || usage.ActiveSessions!=2 || usage.DeviceLimit!=2 || usage.SessionLimit!=2 { t.Fatalf("tenant usage mismatch: %#v",usage) }
+ exported,err:=store.ListAuditEvents(ctx,d.Device.TenantID,0,100);if err!=nil{t.Fatal(err)}
+ if len(exported)<3 || exported[0].EventHash=="" { t.Fatalf("audit export missing events/hash chain: %#v",exported) }
  allowed,err:=store.AllowRate(ctx,id+"-rate",1,time.Minute); if err!=nil { t.Fatal(err) }
  if !allowed { t.Fatal("first shared rate-limit request should be allowed") }
  allowed,err=store.AllowRate(ctx,id+"-rate",1,time.Minute); if err!=nil { t.Fatal(err) }
