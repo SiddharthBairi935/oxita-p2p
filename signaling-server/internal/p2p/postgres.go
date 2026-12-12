@@ -73,12 +73,12 @@ CREATE INDEX IF NOT EXISTS p2p_audit_tenant_time_idx ON p2p_audit_events(tenant_
 CREATE INDEX IF NOT EXISTS p2p_audit_device_time_idx ON p2p_audit_events(device_id, occurred_at DESC);
 ALTER TABLE p2p_audit_events ADD COLUMN IF NOT EXISTS previous_hash BYTEA;
 ALTER TABLE p2p_audit_events ADD COLUMN IF NOT EXISTS event_hash BYTEA;
-CREATE OR REPLACE FUNCTION p2p_audit_immutable_guard() RETURNS trigger AS $
+CREATE OR REPLACE FUNCTION p2p_audit_immutable_guard() RETURNS trigger AS $p2p$
 BEGIN
  IF TG_OP='DELETE' AND current_setting('oxita.audit_maintenance',true)='on' THEN RETURN OLD; END IF;
  RAISE EXCEPTION 'p2p audit events are append-only';
 END;
-$ LANGUAGE plpgsql;
+$p2p$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS p2p_audit_immutable ON p2p_audit_events;
 CREATE TRIGGER p2p_audit_immutable BEFORE UPDATE OR DELETE ON p2p_audit_events
  FOR EACH ROW EXECUTE FUNCTION p2p_audit_immutable_guard();
