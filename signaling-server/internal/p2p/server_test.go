@@ -169,3 +169,13 @@ func TestStaleDeviceDisconnectDoesNotTerminateReplacementSessions(t *testing.T) 
 	if s.online["device-1"] != newConnection { t.Fatal("replacement connection was removed") }
 	if _, ok := s.sessions["session-1"]; !ok { t.Fatal("replacement session was terminated by stale disconnect") }
 }
+
+func TestTenantAdminAndAuditExportRequireEnrollmentCredential(t *testing.T) {
+ s:=testServer()
+ cases:=[]struct{method,path,body string}{
+  {http.MethodPut,"/v1/tenants/tenant-a/quota",`{"device_limit":10,"session_limit":10}`},
+  {http.MethodGet,"/v1/tenants/tenant-a/usage",""},
+  {http.MethodGet,"/v1/audit/events?tenant_id=tenant-a",""},
+ }
+ for _,tc:=range cases { req:=httptest.NewRequest(tc.method,tc.path,bytes.NewBufferString(tc.body));rec:=httptest.NewRecorder();s.Handler().ServeHTTP(rec,req);if rec.Code!=http.StatusUnauthorized{t.Errorf("%s %s status=%d, want unauthorized",tc.method,tc.path,rec.Code)} }
+}
