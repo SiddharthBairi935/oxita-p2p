@@ -191,7 +191,14 @@ func (p *PostgresStore) DeleteSession(ctx context.Context,id string) error {
  return tx.Commit(ctx)
 }
 func (p *PostgresStore) DeleteExpiredSessions(ctx context.Context,now time.Time) error {
- _,err:=p.pool.Exec(ctx,`DELETE FROM p2p_sessions WHERE expires_at <= $1`,now); return err
+ tx,err:=p.pool.Begin(ctx);if err!=nil{return err};defer tx.Rollback(ctx)
+ rows,err:=tx.Query(ctx,`SELECT session_id,tenant_id,device_id FROM p2p_sessions WHERE expires_at<=$1`,now);if err!=nil{return err}
+ type expired struct{id,tenant,device string};items:=make([]expired,0)
+ for rows.Next(){var item expired;if err=rows.Scan(&item.id,&item.tenant,&item.device);err!=nil{rows.Close();return err};items=append(items,item)}
+ rows.Close();if err=rows.Err();err!=nil{return err}
+ for _,item:=range items { if err=appendAuditTx(ctx,tx,AuditEvent{Action:"session.expired",ActorKind:"system",TenantID:item.tenant,DeviceID:item.device,SessionID:item.id,OccurredAt:now});err!=nil{return err} }
+ if _,err=tx.Exec(ctx,`DELETE FROM p2p_sessions WHERE expires_at<=$1`,now);err!=nil{return err}
+ return tx.Commit(ctx)
 }
 var ErrStoreNotConfigured = errors.New("persistent store is not configured")
 var ErrTenantQuotaExceeded = errors.New("tenant quota exceeded")
@@ -249,7 +256,7 @@ func appendAuditTx(ctx context.Context,tx pgx.Tx,event AuditEvent) error {
  if len(metadata)==0 { metadata=[]byte(`{}`) }
  if !json.Valid(metadata) { return errors.New("audit metadata must be valid JSON") }
  if event.OccurredAt.IsZero() { event.OccurredAt=time.Now().UTC() }
- if _,err:=tx.Exec(ctx,`SELECT pg_advisory_xact_lock(hashtext('oxita-p2p-audit-chain'))`);err!=nil{return err}
+ if _,err:=tx.Exec(ctx,`SELECT pg_advisory_xact_lock(hashtext($1))` ,"oxita-p2p-audit-chain:"+event.TenantID);err!=nil{return err}
  var previous []byte
  err:=tx.QueryRow(ctx,`SELECT event_hash FROM p2p_audit_events WHERE event_hash IS NOT NULL ORDER BY event_id DESC LIMIT 1`).Scan(&previous)
  if err!=nil && err!=pgx.ErrNoRows{return err}
@@ -323,3 +330,35 @@ func (p *PostgresStore) TenantUsage(ctx context.Context,tenantID string,defaultD
  err=p.pool.QueryRow(ctx,`SELECT COUNT(*) FROM p2p_sessions WHERE tenant_id=$1 AND expires_at>NOW()`,tenantID).Scan(&usage.ActiveSessions)
  return usage,err
 }
+
+type AuditVerification struct {
+ TenantID string `json:"tenant_id"`
+ Events int `json:"events"`
+ FirstEventID int64 `json:"first_event_id"`
+ LastEventID int64 `json:"last_event_id"`
+ Verified bool `json:"verified"`
+ FailureEventID int64 `json:"failure_event_id,omitempty"`
+}
+func(p *PostgresStore) VerifyAuditChain(ctx context.Context,tenantID string)(AuditVerification,error){
+ result:=AuditVerification{TenantID:tenantID,Verified:true}
+ rows,err:=p.pool.Query(ctx,`SELECT event_id,action,actor_kind,actor_id,tenant_id,device_id,session_id,metadata,occurred_at,previous_hash,event_hash
+ FROM p2p_audit_events WHERE tenant_id=$1 AND event_hash IS NOT NULL ORDER BY event_id`,tenantID)
+ if err!=nil{return result,err};defer rows.Close()
+ var prior []byte
+ for rows.Next(){
+  var item AuditEventRecord;var previous,stored []byte
+  if err=rows.Scan(&item.ID,&item.Action,&item.ActorKind,&item.ActorID,&item.TenantID,&item.DeviceID,&item.SessionID,&item.Metadata,&item.OccurredAt,&previous,&stored);err!=nil{return result,err}
+  if result.Events==0 { prior=append([]byte(nil),previous...);result.FirstEventID=item.ID } else if !equalBytes(previous,prior) { result.Verified=false;result.FailureEventID=item.ID;return result,nil }
+  canonical,marshalErr:=json.Marshal(struct{
+   Action string `json:"action"`; ActorKind string `json:"actor_kind"`; ActorID string `json:"actor_id"`
+   TenantID string `json:"tenant_id"`; DeviceID string `json:"device_id"`; SessionID string `json:"session_id"`
+   Metadata json.RawMessage `json:"metadata"`; OccurredAt time.Time `json:"occurred_at"`
+  }{item.Action,item.ActorKind,item.ActorID,item.TenantID,item.DeviceID,item.SessionID,item.Metadata,item.OccurredAt})
+  if marshalErr!=nil{return result,marshalErr}
+  input:=append(append([]byte(nil),previous...),canonical...);sum:=sha256.Sum256(input)
+  if !equalBytes(sum[:],stored){result.Verified=false;result.FailureEventID=item.ID;return result,nil}
+  prior=stored;result.LastEventID=item.ID;result.Events++
+ }
+ return result,rows.Err()
+}
+func equalBytes(a,b []byte)bool{if len(a)!=len(b){return false};var diff byte;for i:=range a{diff|=a[i]^b[i]};return diff==0}
