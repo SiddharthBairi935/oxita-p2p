@@ -2,6 +2,10 @@ package p2p
 
 import (
  "context"
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
+ "fmt"
  "errors"
  "time"
 
@@ -62,6 +66,17 @@ CREATE TABLE IF NOT EXISTS p2p_audit_events (
 );
 CREATE INDEX IF NOT EXISTS p2p_audit_tenant_time_idx ON p2p_audit_events(tenant_id, occurred_at DESC);
 CREATE INDEX IF NOT EXISTS p2p_audit_device_time_idx ON p2p_audit_events(device_id, occurred_at DESC);
+ALTER TABLE p2p_audit_events ADD COLUMN IF NOT EXISTS previous_hash BYTEA;
+ALTER TABLE p2p_audit_events ADD COLUMN IF NOT EXISTS event_hash BYTEA;
+CREATE OR REPLACE FUNCTION p2p_audit_immutable_guard() RETURNS trigger AS $
+BEGIN
+ IF TG_OP='DELETE' AND current_setting('oxita.audit_maintenance',true)='on' THEN RETURN OLD; END IF;
+ RAISE EXCEPTION 'p2p audit events are append-only';
+END;
+$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS p2p_audit_immutable ON p2p_audit_events;
+CREATE TRIGGER p2p_audit_immutable BEFORE UPDATE OR DELETE ON p2p_audit_events
+ FOR EACH ROW EXECUTE FUNCTION p2p_audit_immutable_guard();
 CREATE TABLE IF NOT EXISTS p2p_device_presence (
  device_id TEXT PRIMARY KEY REFERENCES p2p_devices(device_id) ON DELETE CASCADE,
  instance_id TEXT NOT NULL,
@@ -215,14 +230,62 @@ func (p *PostgresStore) Ping(ctx context.Context) error {
  
 // WriteAudit persists security- and lifecycle-relevant events. Callers must never
 // include bearer tokens, SDP, ICE candidates, RTSP URLs, or camera credentials.
-func (p *PostgresStore) WriteAudit(ctx context.Context, event AuditEvent) error {
- metadata := event.Metadata
- if event.OccurredAt.IsZero() { event.OccurredAt = time.Now().UTC() }
- if len(metadata) == 0 { metadata = []byte(`{}`) }
- _, err := p.pool.Exec(ctx, `INSERT INTO p2p_audit_events(action,actor_kind,actor_id,tenant_id,device_id,session_id,metadata,occurred_at)
- VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,COALESCE($8,NOW()))`,
- event.Action,event.ActorKind,event.ActorID,event.TenantID,event.DeviceID,event.SessionID,string(metadata),event.OccurredAt)
+func appendAuditTx(ctx context.Context,tx pgx.Tx,event AuditEvent) error {
+ metadata:=event.Metadata
+ if len(metadata)==0 { metadata=[]byte(`{}`) }
+ if !json.Valid(metadata) { return errors.New("audit metadata must be valid JSON") }
+ if event.OccurredAt.IsZero() { event.OccurredAt=time.Now().UTC() }
+ if _,err:=tx.Exec(ctx,`SELECT pg_advisory_xact_lock(hashtext('oxita-p2p-audit-chain'))`);err!=nil{return err}
+ var previous []byte
+ err:=tx.QueryRow(ctx,`SELECT event_hash FROM p2p_audit_events WHERE event_hash IS NOT NULL ORDER BY event_id DESC LIMIT 1`).Scan(&previous)
+ if err!=nil && err!=pgx.ErrNoRows{return err}
+ canonical,err:=json.Marshal(struct{
+  Action string `json:"action"`; ActorKind string `json:"actor_kind"`; ActorID string `json:"actor_id"`
+  TenantID string `json:"tenant_id"`; DeviceID string `json:"device_id"`; SessionID string `json:"session_id"`
+  Metadata json.RawMessage `json:"metadata"`; OccurredAt time.Time `json:"occurred_at"`
+ }{event.Action,event.ActorKind,event.ActorID,event.TenantID,event.DeviceID,event.SessionID,json.RawMessage(metadata),event.OccurredAt})
+ if err!=nil{return err}
+ input:=make([]byte,0,len(previous)+len(canonical)); input=append(input,previous...); input=append(input,canonical...)
+ sum:=sha256.Sum256(input)
+ _,err=tx.Exec(ctx,`INSERT INTO p2p_audit_events(action,actor_kind,actor_id,tenant_id,device_id,session_id,metadata,occurred_at,previous_hash,event_hash)
+ VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10)`,
+ event.Action,event.ActorKind,event.ActorID,event.TenantID,event.DeviceID,event.SessionID,string(metadata),event.OccurredAt,previous,sum[:])
  return err
+}
+func (p *PostgresStore) WriteAudit(ctx context.Context,event AuditEvent) error {
+ tx,err:=p.pool.Begin(ctx);if err!=nil{return err};defer tx.Rollback(ctx)
+ if err=appendAuditTx(ctx,tx,event);err!=nil{return err}
+ return tx.Commit(ctx)
+}
+type AuditEventRecord struct {
+ ID int64 `json:"id"`
+ Action string `json:"action"`
+ ActorKind string `json:"actor_kind"`
+ ActorID string `json:"actor_id"`
+ TenantID string `json:"tenant_id"`
+ DeviceID string `json:"device_id"`
+ SessionID string `json:"session_id"`
+ Metadata json.RawMessage `json:"metadata"`
+ OccurredAt time.Time `json:"occurred_at"`
+ PreviousHash string `json:"previous_hash"`
+ EventHash string `json:"event_hash"`
+}
+func(p *PostgresStore) ListAuditEvents(ctx context.Context,tenantID string,afterID int64,limit int)([]AuditEventRecord,error){
+ rows,err:=p.pool.Query(ctx,`SELECT event_id,action,actor_kind,actor_id,tenant_id,device_id,session_id,metadata,occurred_at,previous_hash,event_hash
+ FROM p2p_audit_events WHERE tenant_id=$1 AND event_id>$2 ORDER BY event_id LIMIT $3`,tenantID,afterID,limit)
+ if err!=nil{return nil,err};defer rows.Close()
+ result:=make([]AuditEventRecord,0)
+ for rows.Next(){var item AuditEventRecord;var prev,hash []byte
+  if err=rows.Scan(&item.ID,&item.Action,&item.ActorKind,&item.ActorID,&item.TenantID,&item.DeviceID,&item.SessionID,&item.Metadata,&item.OccurredAt,&prev,&hash);err!=nil{return nil,err}
+  item.PreviousHash=hex.EncodeToString(prev);item.EventHash=hex.EncodeToString(hash);result=append(result,item)
+ }
+ return result,rows.Err()
+}
+func(p *PostgresStore) PruneAuditBefore(ctx context.Context,before time.Time)(int64,error){
+ tx,err:=p.pool.Begin(ctx);if err!=nil{return 0,err};defer tx.Rollback(ctx)
+ if _,err=tx.Exec(ctx,`SELECT set_config('oxita.audit_maintenance','on',true)`);err!=nil{return 0,err}
+ tag,err:=tx.Exec(ctx,`DELETE FROM p2p_audit_events WHERE occurred_at<$1`,before);if err!=nil{return 0,err}
+ if err=tx.Commit(ctx);err!=nil{return 0,err};return tag.RowsAffected(),nil
 }
 
 type TenantUsage struct {
