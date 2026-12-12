@@ -85,7 +85,7 @@ func (s *Server) DeleteExpiredSessions(now time.Time) {
 // handleDeviceDisconnect removes presence only when the disconnecting socket
 // is still the current connection. A stale socket closed during reconnection
 // must not terminate sessions belonging to the replacement connection.
-func (s *Server) handleDeviceDisconnect(deviceID string, connection *peer, connectionID string) {
+func (s *Server) handleDeviceDisconnect(deviceID string, connection *peer, connectionIDs ...string) {
 	s.mu.Lock()
 	if s.online[deviceID] != connection {
 		s.mu.Unlock()
@@ -100,7 +100,7 @@ func (s *Server) handleDeviceDisconnect(deviceID string, connection *peer, conne
 		}
 	}
 	s.mu.Unlock()
- if store!=nil { ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second); _=store.RemovePresence(ctx,deviceID,s.instanceID,connectionID); routes,err:=store.SessionsForDevice(ctx,deviceID); if err==nil { for _,route:=range routes { if route.OwnerInstanceID!="" && route.OwnerInstanceID!=s.instanceID { msg:=SignalMessage{Type:"session.close",SessionID:route.SessionID,Payload:map[string]string{"reason":"device disconnected"}}; _=store.EnqueueSignal(ctx,route.OwnerInstanceID,"client",route.SessionID,route.SessionID,msg); _=store.DeleteSession(ctx,route.SessionID) } } }; cancel() }
+ if store!=nil { ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second); if len(connectionIDs)>0 { _=store.RemovePresence(ctx,deviceID,s.instanceID,connectionIDs[0]) }; routes,err:=store.SessionsForDevice(ctx,deviceID); if err==nil { for _,route:=range routes { if route.OwnerInstanceID!="" && route.OwnerInstanceID!=s.instanceID { msg:=SignalMessage{Type:"session.close",SessionID:route.SessionID,Payload:map[string]string{"reason":"device disconnected"}}; _=store.EnqueueSignal(ctx,route.OwnerInstanceID,"client",route.SessionID,route.SessionID,msg); _=store.DeleteSession(ctx,route.SessionID) } } }; cancel() }
 
 	for _, id := range sessionIDs {
 		s.deleteSession(id)
