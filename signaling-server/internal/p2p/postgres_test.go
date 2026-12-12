@@ -14,10 +14,19 @@ func TestPostgresStoreIntegration(t *testing.T) {
  store,err:=OpenPostgresStore(ctx,dsn); if err!=nil { t.Fatal(err) }; defer store.Close()
  id:="test-device-"+time.Now().Format("20060102150405.000000000")
  d:=deviceRecord{Device:Device{ID:id,TenantID:"test-tenant",DisplayName:"Integration camera",EndpointType:EndpointCamera,CreatedAt:time.Now().UTC()},TokenHash:hashToken("integration-secret")}
- if err=store.SaveDevice(ctx,d); err!=nil { t.Fatal(err) }
+ if err=store.SaveDevice(ctx,d,1); err!=nil { t.Fatal(err) }
  defer store.DeleteDevice(context.Background(),id)
+ // A tenant may create one device and one active session under this test quota.
+ other:=d; other.Device.ID=id+"-over-quota"
+ if err=store.SaveDevice(ctx,other,1); err!=ErrTenantQuotaExceeded { t.Fatalf("device quota error=%v, want ErrTenantQuotaExceeded",err) }
  s:=&sessionRecord{ID:id+"-session",TenantID:d.Device.TenantID,DeviceID:id,ClientHash:hashToken("client-secret"),ExpiresAt:time.Now().Add(time.Minute)}
- if err=store.SaveSession(ctx,s); err!=nil { t.Fatal(err) }
+ if err=store.SaveSession(ctx,s,1); err!=nil { t.Fatal(err) }
+ extraSession:=&sessionRecord{ID:id+"-session-over",TenantID:d.Device.TenantID,DeviceID:id,ClientHash:hashToken("other-client"),ExpiresAt:time.Now().Add(time.Minute)}
+ if err=store.SaveSession(ctx,extraSession,1); err!=ErrTenantQuotaExceeded { t.Fatalf("session quota error=%v, want ErrTenantQuotaExceeded",err) }
+ if err=store.WriteAudit(ctx,AuditEvent{Action:"test.audit",ActorKind:"test",TenantID:d.Device.TenantID,DeviceID:id,Metadata:[]byte(`{"source":"integration-test"}`)}); err!=nil { t.Fatal(err) }
+ var auditCount int
+ if err=store.pool.QueryRow(ctx,`SELECT COUNT(*) FROM p2p_audit_events WHERE action='test.audit' AND device_id=$1`,id).Scan(&auditCount); err!=nil { t.Fatal(err) }
+ if auditCount!=1 { t.Fatalf("audit event count=%d, want 1",auditCount) }
  allowed,err:=store.AllowRate(ctx,id+"-rate",1,time.Minute); if err!=nil { t.Fatal(err) }
  if !allowed { t.Fatal("first shared rate-limit request should be allowed") }
  allowed,err=store.AllowRate(ctx,id+"-rate",1,time.Minute); if err!=nil { t.Fatal(err) }
