@@ -36,7 +36,7 @@ See [architecture](docs/architecture.md), [protocol draft](docs/protocol-v1.md),
 ## Important MVP limitations
 
 - PostgreSQL persists device records and active session authorization data. Live WebSocket presence and pending signaling queues are process-local; on service restart, all old sessions are invalidated so a viewer cannot resume a grant whose device-side negotiation state no longer exists. Endpoints must reconnect.
-- Rate limits and live presence are process-local; no multi-instance presence/routing, distributed rate limiting, durable audit trail or tenant quota service yet.
+- Live device presence and signaling queues are process-local; multi-instance presence/routing is not implemented. Route/IP rate-limit counters are shared through PostgreSQL, but there is no durable audit trail or tenant quota service yet.
 - The signaling relay does not carry video itself. The Linux gateway now has an H.264 RTSP-to-WebRTC path, but it has not yet been validated against a physical camera or remote client. The gateway currently requires H.264; H.265 transcoding and audio are not implemented.
 - coturn is a separate service and the sample compose file is for local development only.
 - Native firmware implementation is blocked on the target SoC, SDK, OS, encoder and resource budget.
