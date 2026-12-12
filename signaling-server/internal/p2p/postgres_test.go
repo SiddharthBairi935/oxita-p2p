@@ -30,5 +30,11 @@ func TestPostgresStoreIntegration(t *testing.T) {
  for _,got:=range devices { if got.Device.ID==id { foundDevice=got.TokenHash==rotated.TokenHash } }
  for _,got:=range sessions { if got.ID==s.ID { foundSession=true } }
  if !foundDevice||foundSession { t.Fatalf("rotation should persist new token and invalidate sessions: device=%v staleSession=%v",foundDevice,foundSession) }
+ // A signaling process restart has no surviving WebSocket peers or pending
+ // messages, so previously active sessions must not be resurrected.
+ if err=store.SaveSession(ctx,s); err!=nil { t.Fatal(err) }
+ if err=store.DeleteAllSessions(ctx); err!=nil { t.Fatal(err) }
+ _,sessions,err=store.Load(ctx); if err!=nil { t.Fatal(err) }
+ for _,got:=range sessions { if got.ID==s.ID { t.Fatal("stale session survived DeleteAllSessions") } }
  if err=store.DeleteDevice(ctx,id); err!=nil { t.Fatal(err) }
 }
