@@ -29,6 +29,7 @@ type EnrollResponse struct {
 type SessionGrantClaims struct {
 	TenantID string `json:"tenant_id"`
 	DeviceID string `json:"device_id"`
+	SourceID string `json:"source_id,omitempty"`
 	Scopes []string `json:"scopes"`
 	jwt.RegisteredClaims
 }

@@ -181,6 +181,7 @@ func(s *Server)createSession(w http.ResponseWriter,r *http.Request){
  devicePeer:=s.online[claims.DeviceID]
  if !ok||device.Device.TenantID!=claims.TenantID{s.mu.Unlock();writeJSON(w,http.StatusNotFound,map[string]string{"error":"device_not_found"});return}
  if devicePeer==nil{s.mu.Unlock();writeJSON(w,http.StatusConflict,map[string]string{"error":"device_offline"});return}
+ sourceID:=strings.TrimSpace(claims.SourceID); if device.Device.EndpointType==EndpointGateway && sourceID=="" { sourceID="default" }
  active:=0
  for _,existing:=range s.sessions{if existing.DeviceID==claims.DeviceID{active++}}
  if active>=4{s.mu.Unlock();writeJSON(w,http.StatusTooManyRequests,map[string]string{"error":"device_session_limit_reached"});return}
@@ -191,7 +192,7 @@ func(s *Server)createSession(w http.ResponseWriter,r *http.Request){
  if s.store!=nil { if err:=s.store.SaveSession(r.Context(),session,s.tenantMaxSessions);err!=nil{s.mu.Unlock();if errors.Is(err,ErrTenantQuotaExceeded){writeJSON(w,http.StatusTooManyRequests,map[string]string{"error":"tenant_session_quota_exceeded"});return};writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"session_persistence_failed"});return} }
  s.sessions[id]=session
  s.mu.Unlock()
- if err:=devicePeer.write(r.Context(),SignalMessage{Type:"session.request",SessionID:id,Payload:map[string]any{"client_id":claims.Subject,"expires_at":expires,"ice_servers":s.iceServers()}});err!=nil{s.deleteSession(id);writeJSON(w,http.StatusBadGateway,map[string]string{"error":"device_unreachable"});return}
+ if err:=devicePeer.write(r.Context(),SignalMessage{Type:"session.request",SessionID:id,Payload:map[string]any{"client_id":claims.Subject,"source_id":sourceID,"expires_at":expires,"ice_servers":s.iceServers()}});err!=nil{s.deleteSession(id);writeJSON(w,http.StatusBadGateway,map[string]string{"error":"device_unreachable"});return}
  s.audit(r.Context(),AuditEvent{Action:"session.created",ActorKind:"vms",ActorID:claims.Subject,TenantID:claims.TenantID,DeviceID:claims.DeviceID,SessionID:id})
  writeJSON(w,http.StatusCreated,CreateSessionResponse{SessionID:id,ClientToken:clientToken,ExpiresAt:expires,ICEServers:s.iceServers()})
 }

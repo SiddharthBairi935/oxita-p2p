@@ -86,7 +86,10 @@ func (a *Agent) serveSession(parent context.Context,conn *websocket.Conn,request
  ctx,cancel:=context.WithCancel(parent); defer cancel()
  fail:=func(err error){a.logger.Printf("session %s failed: %v",request.SessionID,safeError(err)); c,cancelCtx:=context.WithTimeout(context.Background(),2*time.Second); defer cancelCtx(); _=a.send(c,conn,client.SignalMessage{Type:"session.failed",SessionID:request.SessionID,Payload:map[string]string{"reason":"endpoint_media_setup_failed"}})}
  iceServers:=decodeICEServers(request.Payload)
- media,err:=newRTSPMedia(ctx,a.config.RTSPURL)
+ sourceID:=decodeSourceID(request.Payload)
+ sourceURL,sourceErr:=a.config.SourceURL(sourceID)
+ if sourceErr!=nil { fail(sourceErr); return }
+ media,err:=newRTSPMedia(ctx,sourceURL)
  if err!=nil { fail(err); return }
  defer media.Close()
 	peer,err:=newWebRTCPeer(iceServers,media)
@@ -128,6 +131,8 @@ func (a *Agent) serveSession(parent context.Context,conn *websocket.Conn,request
   }
  }
 }
+
+func decodeSourceID(payload any) string { raw,err:=json.Marshal(payload); if err!=nil{return ""}; var value struct{ SourceID string `json:"source_id"` }; _=json.Unmarshal(raw,&value); return value.SourceID }
 
 func decodeICEServers(payload any) []ICEServer {
  raw,err:=json.Marshal(payload); if err!=nil{return nil}
