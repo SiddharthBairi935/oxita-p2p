@@ -2,6 +2,8 @@ package agent
 
 import (
  "testing"
+ "context"
+ "strings"
  "time"
 
  "github.com/pion/rtp"
@@ -45,4 +47,16 @@ func TestWebRTCLoopbackDeliversH264RTP(t *testing.T) {
  read:=make(chan error,1)
  go func(){_,_,readErr:=remote.ReadRTP();read<-readErr}()
  select{case err=<-read:if err!=nil{t.Fatalf("RTP receive failed: %v",err)};case <-time.After(5*time.Second):t.Fatal("timed out waiting for H264 RTP packet")}
+}
+
+func TestGatewayOfferAdvertisesH265AndOpus(t *testing.T) {
+ video,err:=webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType:webrtc.MimeTypeH265,ClockRate:90000},"video","test")
+ if err!=nil{t.Fatal(err)}
+ audio,err:=webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType:webrtc.MimeTypeOpus,ClockRate:48000,Channels:2},"audio","test")
+ if err!=nil{t.Fatal(err)}
+ media:=&rtspMedia{videoTrack:video,audioTrack:audio}
+ peer,err:=newWebRTCPeer(nil,media);if err!=nil{t.Fatal(err)};defer peer.Close()
+ offer,err:=peer.CreateOffer(context.Background());if err!=nil{t.Fatal(err)}
+ if !strings.Contains(offer,"H265") { t.Fatal("offer does not advertise H.265") }
+ if !strings.Contains(offer,"opus/48000/2") { t.Fatal("offer does not advertise Opus audio") }
 }
