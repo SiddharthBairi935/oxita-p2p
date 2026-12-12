@@ -38,9 +38,14 @@ func (s *Server) terminateSession(session *sessionRecord, reason string) {
 	client := session.Client
 	session.clientMu.RUnlock()
 	if client != nil {
-		_ = client.write(ctx, message)
-		_ = client.conn.Close(websocket.StatusNormalClosure, reason)
-	}
+  _ = client.write(ctx,message)
+  _ = client.conn.Close(websocket.StatusNormalClosure,reason)
+ } else if s.store!=nil {
+  route,err:=s.store.GetSessionRoute(ctx,session.ID)
+  if err==nil && route.ClientInstanceID!="" && route.ClientInstanceID!=s.instanceID {
+   _=s.store.EnqueueSignal(ctx,route.ClientInstanceID,"client",session.ID,session.ID,message)
+  }
+ }
 }
 
 func (s *Server) deleteSession(id string) {
@@ -103,7 +108,7 @@ func (s *Server) handleDeviceDisconnect(deviceID string, connection *peer, conne
 		}
 	}
 	s.mu.Unlock()
- if store!=nil { ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second); if len(connectionIDs)>0 { _=store.RemovePresence(ctx,deviceID,s.instanceID,connectionIDs[0]) }; routes,err:=store.SessionsForDevice(ctx,deviceID); if err==nil { for _,route:=range routes { if route.OwnerInstanceID!="" && route.OwnerInstanceID!=s.instanceID { msg:=SignalMessage{Type:"session.close",SessionID:route.SessionID,Payload:map[string]string{"reason":"device disconnected"}}; _=store.EnqueueSignal(ctx,route.OwnerInstanceID,"client",route.SessionID,route.SessionID,msg); _=store.DeleteSession(ctx,route.SessionID) } } }; cancel() }
+ if store!=nil { ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second); if len(connectionIDs)>0 { _=store.RemovePresence(ctx,deviceID,s.instanceID,connectionIDs[0]) }; routes,err:=store.SessionsForDevice(ctx,deviceID); if err==nil { for _,route:=range routes { target:=route.ClientInstanceID;if target==""{target=route.OwnerInstanceID};if target!=""&&target!=s.instanceID{msg:=SignalMessage{Type:"session.close",SessionID:route.SessionID,Payload:map[string]string{"reason":"device disconnected"}};if enqueueErr:=store.EnqueueSignal(ctx,target,"client",route.SessionID,route.SessionID,msg);enqueueErr==nil{_=store.DeleteSession(ctx,route.SessionID)}} } }; cancel() }
 
 	for _, id := range sessionIDs {
 		s.deleteSession(id)
