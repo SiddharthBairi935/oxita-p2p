@@ -43,3 +43,11 @@ func(s *Server) exportAuditEvents(w http.ResponseWriter,r *http.Request) {
  events,err:=s.store.ListAuditEvents(r.Context(),tenantID,afterID,limit);if err!=nil { writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"audit_export_failed"});return }
  writeJSON(w,http.StatusOK,map[string]any{"tenant_id":tenantID,"events":events,"next_after_id":func()int64{if len(events)==0{return afterID};return events[len(events)-1].ID}()})
 }
+
+func(s *Server) verifyAuditChain(w http.ResponseWriter,r *http.Request) {
+ if !s.authorizeTenantAdmin(r) { writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"unauthorized"});return }
+ if s.store==nil { writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"database_unavailable"});return }
+ tenantID:=strings.TrimSpace(r.URL.Query().Get("tenant_id"));if tenantID=="" { writeJSON(w,http.StatusBadRequest,map[string]string{"error":"tenant_id_required"});return }
+ result,err:=s.store.VerifyAuditChain(r.Context(),tenantID);if err!=nil { writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"audit_verification_failed"});return }
+ status:=http.StatusOK;if !result.Verified { status=http.StatusConflict };writeJSON(w,status,result)
+}
