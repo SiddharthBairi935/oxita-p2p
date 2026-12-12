@@ -30,8 +30,6 @@ func newRTSPMedia(ctx context.Context,source string) (*rtspMedia,error) {
  if err=c.Start2(); err!=nil{return nil,fmt.Errorf("connect RTSP source: %w",err)}
  desc,_,err:=c.Describe(u); if err!=nil { c.Close(); return nil,fmt.Errorf("describe RTSP source: %w",err) }
  result:=&rtspMedia{client:c,done:make(chan error,1)}
- var videoMedia *descriptionMedia
- _=videoMedia
  var h264 *format.H264
  videoSection:=desc.FindFormat(&h264)
  var videoCapability webrtc.RTPCodecCapability
