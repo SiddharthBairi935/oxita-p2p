@@ -60,10 +60,12 @@ func NewFromEnv()*Server{
 }
 func (s *Server) ConfigureStore(ctx context.Context, store *PostgresStore) error {
  if store == nil { return ErrStoreNotConfigured }
- devices,sessions,err:=store.Load(ctx); if err!=nil { return err }
+ // Live peer connections and pending signaling queues are process-local. Never
+ // resurrect authorization sessions after a restart without their peer state.
+ devices,_,err:=store.Load(ctx); if err!=nil { return err }
+ if err=store.DeleteAllSessions(ctx); err!=nil { return fmt.Errorf("invalidate sessions from previous process: %w",err) }
  s.mu.Lock()
  for _,d:=range devices { s.devices[d.Device.ID]=d }
- for _,session:=range sessions { s.sessions[session.ID]=session }
  s.store=store
  s.mu.Unlock()
  return nil
@@ -133,7 +135,7 @@ func(s *Server)deviceSocket(w http.ResponseWriter,r *http.Request){
 	for{
 		_,data,err:=conn.Read(r.Context());if err!=nil{return}
 		var msg SignalMessage
-		if json.Unmarshal(data,&msg)!=nil||!validSignalType(msg.Type)||msg.SessionID==""{continue}
+		if json.Unmarshal(data,&msg)!=nil||!validDeviceSignalType(msg.Type)||msg.SessionID==""{continue}
 		s.mu.RLock();session:=s.sessions[msg.SessionID];s.mu.RUnlock()
 		if session==nil||session.DeviceID!=id||time.Now().After(session.ExpiresAt){continue}
 		session.writeClient(r.Context(),msg)
@@ -175,7 +177,7 @@ func(s *Server)clientSocket(w http.ResponseWriter,r *http.Request){
 	defer func(){session.clientMu.Lock();if session.Client==client{session.Client=nil};session.clientMu.Unlock();_ = conn.Close(websocket.StatusNormalClosure,"client disconnected")}()
 	for _,queued:=range pending { if err:=client.write(r.Context(),queued); err!=nil { _=conn.Close(websocket.StatusInternalError,"pending signaling delivery failed"); return } }
 	for{_,data,err:=conn.Read(r.Context());if err!=nil{return};var msg SignalMessage
-		if json.Unmarshal(data,&msg)!=nil||msg.SessionID!=id||!validSignalType(msg.Type){continue}
+		if json.Unmarshal(data,&msg)!=nil||msg.SessionID!=id||!validClientSignalType(msg.Type){continue}
 		s.mu.RLock();target:=s.online[session.DeviceID];s.mu.RUnlock();if target==nil{return}
 		if target.write(r.Context(),msg)!=nil{return}
 		if msg.Type=="session.close" || msg.Type=="session.failed" { s.deleteSession(id); return }
@@ -187,7 +189,11 @@ func(s *Server)iceServers()[]ICEServer{
 	if len(s.turnURLs)>0&&s.turnSecret!=""{expiry:=time.Now().Add(10*time.Minute).Unix();username:=fmt.Sprintf("%d:oxita",expiry);mac:=hmac.New(sha256.New,[]byte(s.turnSecret));_,_=mac.Write([]byte(username));result=append(result,ICEServer{URLs:s.turnURLs,Username:username,Credential:base64.StdEncoding.EncodeToString(mac.Sum(nil))})}
 	return result
 }
-func validSignalType(value string)bool{switch value{case "session.offer","session.answer","session.ice_candidate","session.connected","session.failed","session.close":return true;default:return false}}
+// Signal types are directional. A device can publish an offer and ICE; a
+// viewer can answer and publish ICE. Restricting directions prevents either
+// authenticated peer from impersonating the other side of negotiation.
+func validDeviceSignalType(value string)bool{switch value{case "session.offer","session.ice_candidate","session.connected","session.failed","session.close":return true;default:return false}}
+func validClientSignalType(value string)bool{switch value{case "session.answer","session.ice_candidate","session.close":return true;default:return false}}
 func randomToken(size int)(string,error){data:=make([]byte,size);if _,err:=rand.Read(data);err!=nil{return "",err};return base64.RawURLEncoding.EncodeToString(data),nil}
 func writeJSON(w http.ResponseWriter,status int,value any){w.Header().Set("Content-Type","application/json");w.Header().Set("Cache-Control","no-store");w.WriteHeader(status);_ = json.NewEncoder(w).Encode(value)}
 func(s *Server)rateLimit(max int,window time.Duration,next http.HandlerFunc)http.HandlerFunc{
