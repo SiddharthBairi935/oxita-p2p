@@ -146,13 +146,19 @@ func (p *PostgresStore) SaveDevice(ctx context.Context, d deviceRecord, tenantLi
  VALUES($1,$2,$3,$4,$5,$6,NULL) ON CONFLICT(device_id) DO UPDATE SET tenant_id=EXCLUDED.tenant_id,display_name=EXCLUDED.display_name,endpoint_type=EXCLUDED.endpoint_type,token_hash=EXCLUDED.token_hash,revoked_at=NULL`,
  d.Device.ID,d.Device.TenantID,d.Device.DisplayName,string(d.Device.EndpointType),d.Device.CreatedAt,d.TokenHash)
  if err != nil { return err }
+ if err=appendAuditTx(ctx,tx,AuditEvent{Action:"device.enrolled",ActorKind:"provisioner",TenantID:d.Device.TenantID,DeviceID:d.Device.ID});err!=nil{return err}
  return tx.Commit(ctx)
 }
 func (p *PostgresStore) DeleteDeviceSessions(ctx context.Context,id string) error {
  _,err:=p.pool.Exec(ctx,`DELETE FROM p2p_sessions WHERE device_id=$1`,id); return err
 }
 func (p *PostgresStore) DeleteDevice(ctx context.Context,id string) error {
- _,err:=p.pool.Exec(ctx,`DELETE FROM p2p_devices WHERE device_id=$1`,id); return err
+ tx,err:=p.pool.Begin(ctx);if err!=nil{return err};defer tx.Rollback(ctx)
+ var tenantID string
+ _=tx.QueryRow(ctx,`SELECT tenant_id FROM p2p_devices WHERE device_id=$1`,id).Scan(&tenantID)
+ if _,err=tx.Exec(ctx,`DELETE FROM p2p_devices WHERE device_id=$1`,id);err!=nil{return err}
+ if tenantID!="" { if err=appendAuditTx(ctx,tx,AuditEvent{Action:"device.revoked",ActorKind:"provisioner",TenantID:tenantID,DeviceID:id});err!=nil{return err} }
+ return tx.Commit(ctx)
 }
 func (p *PostgresStore) SaveSession(ctx context.Context,s *sessionRecord, tenantLimit int, ownerInstanceID string) error {
  tx, err := p.pool.Begin(ctx)
@@ -172,10 +178,17 @@ func (p *PostgresStore) SaveSession(ctx context.Context,s *sessionRecord, tenant
  VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(session_id) DO UPDATE SET client_hash=EXCLUDED.client_hash,expires_at=EXCLUDED.expires_at,owner_instance_id=EXCLUDED.owner_instance_id`,
  s.ID,s.TenantID,s.DeviceID,s.ClientHash,s.ExpiresAt,ownerInstanceID)
  if err != nil { return err }
+ if err=appendAuditTx(ctx,tx,AuditEvent{Action:"session.created",ActorKind:"vms",TenantID:s.TenantID,DeviceID:s.DeviceID,SessionID:s.ID});err!=nil{return err}
  return tx.Commit(ctx)
 }
 func (p *PostgresStore) DeleteSession(ctx context.Context,id string) error {
- _,err:=p.pool.Exec(ctx,`DELETE FROM p2p_sessions WHERE session_id=$1`,id); return err
+ tx,err:=p.pool.Begin(ctx);if err!=nil{return err};defer tx.Rollback(ctx)
+ var tenantID,deviceID string
+ scanErr:=tx.QueryRow(ctx,`SELECT tenant_id,device_id FROM p2p_sessions WHERE session_id=$1`,id).Scan(&tenantID,&deviceID)
+ if scanErr!=nil && scanErr!=pgx.ErrNoRows{return scanErr}
+ if _,err=tx.Exec(ctx,`DELETE FROM p2p_sessions WHERE session_id=$1`,id);err!=nil{return err}
+ if scanErr==nil { if err=appendAuditTx(ctx,tx,AuditEvent{Action:"session.closed",ActorKind:"system",TenantID:tenantID,DeviceID:deviceID,SessionID:id});err!=nil{return err} }
+ return tx.Commit(ctx)
 }
 func (p *PostgresStore) DeleteExpiredSessions(ctx context.Context,now time.Time) error {
  _,err:=p.pool.Exec(ctx,`DELETE FROM p2p_sessions WHERE expires_at <= $1`,now); return err
@@ -188,6 +201,7 @@ func (p *PostgresStore) RotateDevice(ctx context.Context, d deviceRecord) error 
  _,err=tx.Exec(ctx,`UPDATE p2p_devices SET token_hash=$2 WHERE device_id=$1 AND revoked_at IS NULL`,d.Device.ID,d.TokenHash)
  if err!=nil{return err}
  _,err=tx.Exec(ctx,`DELETE FROM p2p_sessions WHERE device_id=$1`,d.Device.ID); if err!=nil{return err}
+ if err=appendAuditTx(ctx,tx,AuditEvent{Action:"device.token_rotated",ActorKind:"device",TenantID:d.Device.TenantID,DeviceID:d.Device.ID});err!=nil{return err}
  return tx.Commit(ctx)
 }
 
