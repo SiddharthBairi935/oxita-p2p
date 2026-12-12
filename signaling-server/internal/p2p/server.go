@@ -180,7 +180,7 @@ func(s *Server)deviceSocket(w http.ResponseWriter,r *http.Request){
          route,routeErr:=s.store.GetSessionRoute(r.Context(),msg.SessionID)
          if routeErr!=nil || route.DeviceID!=id { continue }
          if route.OwnerInstanceID!=s.instanceID {
-          _=s.store.EnqueueSignal(r.Context(),route.OwnerInstanceID,"client",msg.SessionID,msg.SessionID,msg)
+          if enqueueErr:=s.store.EnqueueSignal(r.Context(),route.OwnerInstanceID,"client",msg.SessionID,msg.SessionID,msg);enqueueErr!=nil{return}
           continue
          }
         }
