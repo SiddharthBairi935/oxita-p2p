@@ -83,7 +83,7 @@ func newRTSPMedia(ctx context.Context,source string) (*rtspMedia,error) {
   if _,err=c.Setup(desc.BaseURL,audioSection,0,0);err!=nil{c.Close();return nil,fmt.Errorf("setup RTSP audio track: %w",err)}
   if opus!=nil { c.OnPacketRTP(audioSection,opus,func(pkt *rtp.Packet){result.write(result.audioTrack,pkt)}) } else {
    var g711 *format.G711
-   if audioSection.FindFormat(&g711)!=nil { c.OnPacketRTP(audioSection,g711,func(pkt *rtp.Packet){result.write(result.audioTrack,pkt)}) } else {
+   if audioSection.FindFormat(&g711) { c.OnPacketRTP(audioSection,g711,func(pkt *rtp.Packet){result.write(result.audioTrack,pkt)}) } else {
     var g722 *format.G722
     audioSection.FindFormat(&g722)
     c.OnPacketRTP(audioSection,g722,func(pkt *rtp.Packet){result.write(result.audioTrack,pkt)})
