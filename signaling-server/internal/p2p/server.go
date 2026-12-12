@@ -110,6 +110,7 @@ func(s *Server)Handler()http.Handler{
 	mux.HandleFunc("POST /v1/sessions",s.rateLimit(60,time.Minute,s.createSession))
 	mux.HandleFunc("GET /v1/sessions/{sessionID}/ws",s.rateLimit(60,time.Minute,s.clientSocket))
 	mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,_ *http.Request){writeJSON(w,http.StatusOK,map[string]string{"status":"ok","service":"oxita-p2p"})})
+	mux.HandleFunc("GET /metrics",s.metrics)
 	mux.HandleFunc("GET /readyz",func(w http.ResponseWriter,r *http.Request){if s.enrollmentKey==""||s.sessionKey==""||s.store==nil{writeJSON(w,http.StatusServiceUnavailable,map[string]string{"status":"not_configured_or_database_unavailable"});return};ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second);defer cancel();if err:=s.store.Ping(ctx);err!=nil{writeJSON(w,http.StatusServiceUnavailable,map[string]string{"status":"database_unavailable"});return};writeJSON(w,http.StatusOK,map[string]string{"status":"ready","service":"oxita-p2p","persistence":"postgresql"})})
 	return securityHeaders(mux)
 }
@@ -318,3 +319,12 @@ func(s *Server)rateLimit(max int,window time.Duration,next http.HandlerFunc)http
  }
 }
 func securityHeaders(next http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){w.Header().Set("X-Content-Type-Options","nosniff");w.Header().Set("X-Frame-Options","DENY");w.Header().Set("Referrer-Policy","no-referrer");next.ServeHTTP(w,r)})}
+
+func(s *Server) metrics(w http.ResponseWriter,r *http.Request) {
+ if s.enrollmentKey=="" || !secureEqual(bearer(r.Header.Get("Authorization")),s.enrollmentKey) { http.Error(w,"unauthorized",http.StatusUnauthorized);return }
+ if s.store==nil { http.Error(w,"database unavailable",http.StatusServiceUnavailable);return }
+ ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second);defer cancel()
+ stats,err:=s.store.ClusterStats(ctx);if err!=nil { http.Error(w,"metrics unavailable",http.StatusServiceUnavailable);return }
+ w.Header().Set("Content-Type","text/plain; version=0.0.4")
+ _,_=fmt.Fprintf(w,"oxita_p2p_online_devices %d\noxita_p2p_active_sessions %d\noxita_p2p_pending_signals %d\n",stats.OnlineDevices,stats.ActiveSessions,stats.PendingSignals)
+}
