@@ -52,6 +52,8 @@ jobs:
   linux-gateway:
     name: Linux gateway checks
     runs-on: ubuntu-latest
+    env:
+      OXITA_P2P_TEST_TURN_URL: turn:127.0.0.1:3478?transport=udp
     defaults:
       run:
         working-directory: gateway
@@ -64,9 +66,20 @@ jobs:
           go-version: "1.23.x"
       - name: Resolve and verify dependencies
         run: go mod tidy
+      - name: Start local coturn relay
+        run: docker run -d --name oxita-turn --network host coturn/coturn:4.6.2 -n --log-file=stdout --fingerprint --lt-cred-mech --user=test:test --realm=oxita.test --listening-port=3478 --listening-ip=127.0.0.1 --relay-ip=127.0.0.1 --min-port=49160 --max-port=49200 --no-cli
       - name: Test
         run: go test -race ./...
       - name: Vet
         run: go vet ./...
       - name: Build
         run: go build ./cmd/oxita-gateway
+
+  firmware-contract:
+    name: Native camera C ABI contract
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Compile C ABI smoke test
+        run: cc -std=c11 -Wall -Wextra -Werror -fsyntax-only firmware/tests/header_smoke.c
