@@ -167,7 +167,7 @@ func(s *Server)deviceSocket(w http.ResponseWriter,r *http.Request){
  s.mu.Lock();old:=s.online[id];s.online[id]=p;s.mu.Unlock()
  if s.store!=nil { go s.refreshPresence(r.Context(),id,connectionID) }
 	if old!=nil{_ = old.conn.Close(websocket.StatusPolicyViolation,"device reconnected")}
-	defer func(){s.handleDeviceDisconnect(id,p);_ = conn.Close(websocket.StatusNormalClosure,"device disconnected")}()
+	defer func(){s.handleDeviceDisconnect(id,p,connectionID);_ = conn.Close(websocket.StatusNormalClosure,"device disconnected")}()
 	for{
 		_,data,err:=conn.Read(r.Context());if err!=nil{return}
 		var msg SignalMessage
@@ -250,12 +250,14 @@ func(s *Server) refreshPresence(ctx context.Context,deviceID,connectionID string
 func(s *Server) RunCluster(ctx context.Context) {
  if s.store==nil { return }
  ticker:=time.NewTicker(150*time.Millisecond); defer ticker.Stop()
+ cleanup:=time.NewTicker(5*time.Minute); defer cleanup.Stop()
  for { select { case <-ctx.Done(): return; case <-ticker.C:
   c,cancel:=context.WithTimeout(ctx,2*time.Second)
   messages,err:=s.store.ClaimSignals(c,s.instanceID,64,10*time.Second)
   if err==nil { for _,item:=range messages { if s.deliverClusterSignal(c,item)==nil { _=s.store.AckSignal(c,item.ID) } } }
-  _=s.store.CleanupClusterState(c)
   cancel()
+ case <-cleanup.C:
+  c,cancel:=context.WithTimeout(ctx,3*time.Second); _=s.store.CleanupClusterState(c); cancel()
  } }
 }
 func(s *Server) deliverClusterSignal(ctx context.Context,item ClusterSignal) error {
