@@ -46,6 +46,7 @@ func TestPostgresStoreIntegration(t *testing.T) {
  // Override the default tenant caps and verify the per-customer quota is used.
  if err=store.SetTenantQuota(ctx,d.Device.TenantID,2,2);err!=nil{t.Fatal(err)}
  if err=store.SaveDevice(ctx,other,1);err!=nil{t.Fatalf("tenant device override not applied: %v",err)}
+ defer store.DeleteDevice(context.Background(),other.Device.ID)
  third:=d;third.Device.ID=id+"-third"
  if err=store.SaveDevice(ctx,third,1);err!=ErrTenantQuotaExceeded{t.Fatalf("tenant device quota error=%v, want ErrTenantQuotaExceeded",err)}
  if err=store.SaveSession(ctx,extraSession,1,"test-instance");err!=nil{t.Fatalf("tenant session override not applied: %v",err)}
