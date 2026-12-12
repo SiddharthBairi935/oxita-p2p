@@ -37,8 +37,10 @@ CREATE TABLE IF NOT EXISTS p2p_sessions (
  device_id TEXT NOT NULL REFERENCES p2p_devices(device_id) ON DELETE CASCADE,
  client_hash TEXT NOT NULL,
  expires_at TIMESTAMPTZ NOT NULL,
- created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ owner_instance_id TEXT NOT NULL DEFAULT ''
 );
+ALTER TABLE p2p_sessions ADD COLUMN IF NOT EXISTS owner_instance_id TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS p2p_sessions_expiry_idx ON p2p_sessions(expires_at);
 CREATE TABLE IF NOT EXISTS p2p_rate_limits (
  rate_key TEXT PRIMARY KEY,
@@ -59,6 +61,26 @@ CREATE TABLE IF NOT EXISTS p2p_audit_events (
 );
 CREATE INDEX IF NOT EXISTS p2p_audit_tenant_time_idx ON p2p_audit_events(tenant_id, occurred_at DESC);
 CREATE INDEX IF NOT EXISTS p2p_audit_device_time_idx ON p2p_audit_events(device_id, occurred_at DESC);
+CREATE TABLE IF NOT EXISTS p2p_device_presence (
+ device_id TEXT PRIMARY KEY REFERENCES p2p_devices(device_id) ON DELETE CASCADE,
+ instance_id TEXT NOT NULL,
+ connection_id TEXT NOT NULL,
+ lease_until TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS p2p_device_presence_lease_idx ON p2p_device_presence(lease_until);
+CREATE TABLE IF NOT EXISTS p2p_signal_queue (
+ message_id BIGSERIAL PRIMARY KEY,
+ target_instance_id TEXT NOT NULL,
+ target_kind TEXT NOT NULL CHECK (target_kind IN ('device','client')),
+ target_id TEXT NOT NULL,
+ session_id TEXT NOT NULL,
+ payload JSONB NOT NULL,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ expires_at TIMESTAMPTZ NOT NULL,
+ claimed_until TIMESTAMPTZ,
+ attempts INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS p2p_signal_queue_delivery_idx ON p2p_signal_queue(target_instance_id,claimed_until,message_id);
 `)
  return err
 }
@@ -108,7 +130,7 @@ func (p *PostgresStore) DeleteDeviceSessions(ctx context.Context,id string) erro
 func (p *PostgresStore) DeleteDevice(ctx context.Context,id string) error {
  _,err:=p.pool.Exec(ctx,`DELETE FROM p2p_devices WHERE device_id=$1`,id); return err
 }
-func (p *PostgresStore) SaveSession(ctx context.Context,s *sessionRecord, tenantLimit int) error {
+func (p *PostgresStore) SaveSession(ctx context.Context,s *sessionRecord, tenantLimit int, ownerInstanceID string) error {
  tx, err := p.pool.Begin(ctx)
  if err != nil { return err }
  defer tx.Rollback(ctx)
@@ -120,9 +142,9 @@ func (p *PostgresStore) SaveSession(ctx context.Context,s *sessionRecord, tenant
   if err = tx.QueryRow(ctx, `SELECT COUNT(*) FROM p2p_sessions WHERE tenant_id=$1 AND expires_at > NOW()`, s.TenantID).Scan(&count); err != nil { return err }
   if count >= tenantLimit { return ErrTenantQuotaExceeded }
  }
- _, err = tx.Exec(ctx, `INSERT INTO p2p_sessions(session_id,tenant_id,device_id,client_hash,expires_at)
- VALUES($1,$2,$3,$4,$5) ON CONFLICT(session_id) DO UPDATE SET client_hash=EXCLUDED.client_hash,expires_at=EXCLUDED.expires_at`,
- s.ID,s.TenantID,s.DeviceID,s.ClientHash,s.ExpiresAt)
+ _, err = tx.Exec(ctx, `INSERT INTO p2p_sessions(session_id,tenant_id,device_id,client_hash,expires_at,owner_instance_id)
+ VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(session_id) DO UPDATE SET client_hash=EXCLUDED.client_hash,expires_at=EXCLUDED.expires_at,owner_instance_id=EXCLUDED.owner_instance_id`,
+ s.ID,s.TenantID,s.DeviceID,s.ClientHash,s.ExpiresAt,ownerInstanceID)
  if err != nil { return err }
  return tx.Commit(ctx)
 }
