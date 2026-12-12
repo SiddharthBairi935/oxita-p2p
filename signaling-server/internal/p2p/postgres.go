@@ -258,7 +258,7 @@ func appendAuditTx(ctx context.Context,tx pgx.Tx,event AuditEvent) error {
  if event.OccurredAt.IsZero() { event.OccurredAt=time.Now().UTC() }
  if _,err:=tx.Exec(ctx,`SELECT pg_advisory_xact_lock(hashtext($1))` ,"oxita-p2p-audit-chain:"+event.TenantID);err!=nil{return err}
  var previous []byte
- err:=tx.QueryRow(ctx,`SELECT event_hash FROM p2p_audit_events WHERE event_hash IS NOT NULL ORDER BY event_id DESC LIMIT 1`).Scan(&previous)
+ err:=tx.QueryRow(ctx,`SELECT event_hash FROM p2p_audit_events WHERE tenant_id=$1 AND event_hash IS NOT NULL ORDER BY event_id DESC LIMIT 1`,event.TenantID).Scan(&previous)
  if err!=nil && err!=pgx.ErrNoRows{return err}
  canonical,err:=json.Marshal(struct{
   Action string `json:"action"`; ActorKind string `json:"actor_kind"`; ActorID string `json:"actor_id"`
