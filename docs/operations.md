@@ -2,7 +2,7 @@
 
 ## Multi-instance signaling
 
-All signaling replicas must share one PostgreSQL database. The production Compose stack places Caddy in front of the signaling service and uses cookie affinity so the session-creation request and subsequent viewer WebSocket stay on the same session-owning instance.
+All signaling replicas must share one PostgreSQL database. The production Compose stack places Caddy in front of the signaling service. Caddy cookie affinity reduces cross-instance hops, but correctness does not depend on it: viewer WebSockets can attach to any replica and the service updates the client route in PostgreSQL.
 
 Scale the signaling API without publishing each replica's port:
 
@@ -10,7 +10,7 @@ Scale the signaling API without publishing each replica's port:
 docker compose --env-file .env -f deploy/docker-compose.prod.yml up -d --scale signaling=3
 ```
 
-Keep the Caddy proxy on the public TLS endpoint. If replacing Caddy with a managed load balancer, enable WebSocket support and sticky-session/cookie affinity. Do not route the viewer WebSocket to an arbitrary replica after creating its session.
+Keep the Caddy proxy on the public TLS endpoint. If replacing Caddy with a managed load balancer, enable WebSocket support. Sticky-session/cookie affinity is optional and can reduce queue hops.
 
 Each process generates a unique instance ID by default. All replicas must use the same enrollment/session-signing secrets and shared PostgreSQL. The PostgreSQL signal queue provides at-least-once delivery: a worker crash after forwarding but before acknowledgement can cause a duplicate message.
 
