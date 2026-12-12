@@ -40,6 +40,12 @@ CREATE TABLE IF NOT EXISTS p2p_sessions (
  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS p2p_sessions_expiry_idx ON p2p_sessions(expires_at);
+CREATE TABLE IF NOT EXISTS p2p_rate_limits (
+ rate_key TEXT PRIMARY KEY,
+ window_started_at TIMESTAMPTZ NOT NULL,
+ request_count INTEGER NOT NULL CHECK (request_count > 0)
+);
+CREATE INDEX IF NOT EXISTS p2p_rate_limits_window_idx ON p2p_rate_limits(window_started_at);
 `)
  return err
 }
