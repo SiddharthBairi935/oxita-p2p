@@ -47,7 +47,7 @@ func TestPostgresStoreIntegration(t *testing.T) {
  if err=store.WriteAudit(ctx,AuditEvent{Action:"test.audit",ActorKind:"test",TenantID:d.Device.TenantID,DeviceID:id,Metadata:[]byte(`{"source":"integration-test"}`)}); err!=nil { t.Fatal(err) }
  var auditCount int
  if err=store.pool.QueryRow(ctx,`SELECT COUNT(*) FROM p2p_audit_events WHERE action='test.audit' AND device_id=$1`,id).Scan(&auditCount); err!=nil { t.Fatal(err) }
- if auditCount<3 { t.Fatalf("audit event count=%d, expected transactional lifecycle events",auditCount) }
+ if auditCount!=1 { t.Fatalf("manual audit event count=%d, want 1",auditCount) }
  var hashedCount int
  if err=store.pool.QueryRow(ctx,`SELECT COUNT(*) FROM p2p_audit_events WHERE device_id=$1 AND event_hash IS NOT NULL`,id).Scan(&hashedCount);err!=nil{t.Fatal(err)}
  if hashedCount<3 { t.Fatalf("hash-chained audit rows=%d, expected at least 3",hashedCount) }
