@@ -1,6 +1,6 @@
 # Signaling API — Development MVP
 
-The service now uses PostgreSQL for durable device credentials and active session records when configured. It remains a development milestone, not a production-ready control plane. Online WebSocket presence is process-local; a multi-instance deployment still needs shared presence/routing.
+The service now uses PostgreSQL for durable device credentials and active session records when configured. It remains a development milestone, not a production-ready control plane. Device presence and cross-instance signaling use PostgreSQL leases and a durable queue. The viewer WebSocket must remain sticky to the instance that created its session; the production Caddy proxy sets an affinity cookie.
 
 ## 1. Configuration
 
@@ -16,6 +16,8 @@ Optional:
 - `OXITA_P2P_TURN_URLS`: comma-separated TURN URLs.
 - `OXITA_P2P_TURN_SHARED_SECRET`: coturn REST shared secret. Required before TURN credentials are returned.
 - `OXITA_P2P_HTTP_ADDR`: listen address (default `:8080`).
+- `OXITA_P2P_INSTANCE_ID`: optional unique instance label; generated at startup when omitted.
+- `OXITA_P2P_AUDIT_RETENTION_DAYS`: audit retention in days (default `365`).
 
 Never use the example values in a deployed environment. Production should use a secret manager and TLS termination or native TLS.
 
@@ -110,6 +112,16 @@ When configured, the service returns STUN URLs and time-limited coturn REST cred
 
 No ICE servers are returned when none are configured. Never expose a permanent TURN password to clients.
 
+## 8a. Tenant administration and audit
+
+Trusted backend only (enrollment-key authorization):
+- `PUT /v1/tenants/{tenantID}/quota` with `device_limit` and `session_limit`.
+- `GET /v1/tenants/{tenantID}/usage` for current counts and effective limits.
+- `GET /v1/audit/events?tenant_id=...&after_id=...&limit=...` for paginated audit export.
+- `GET /v1/audit/verify?tenant_id=...` to verify the retained per-tenant SHA-256 chain.
+
+`GET /metrics` also requires the enrollment key and emits global online-device, active-session and pending-signal gauges in Prometheus text format. Treat the enrollment key as an admin secret; expose these endpoints only to trusted backend/monitoring networks.
+
 ## 9. Audit events and tenant quotas
 
 Enrollment, token rotation, revocation and session lifecycle events are appended in the same PostgreSQL transaction as the corresponding device/session mutation. Each tenant has a serialized SHA-256 hash chain; update/delete is blocked by a database trigger except for the configured retention-maintenance transaction. Authenticated export and chain-verification endpoints are available. Legacy events created before hash-chain migration remain unchained. This is tamper-evident application logging, not a substitute for an independently anchored compliance archive.
@@ -139,9 +151,9 @@ Required production controls:
 - Operate TURN with authenticated REST credentials, a dedicated realm, TLS certificate and a restricted relay port range.
 - Do not expose the enrollment key or session signing key to endpoints or clients.
 - Restrict enrollment/revocation to the trusted VMS backend.
-- Rate limits are per-process and per source IP. A multi-instance deployment needs shared rate limiting and shared presence/routing.
+- Rate-limit counters, device presence and cross-instance signaling queue are PostgreSQL-backed and shared by replicas.
 - Configure trusted proxy behavior explicitly before relying on client IP headers; this service currently uses the direct TCP peer address.
-- Add central audit logging, metrics, alerting, secret rotation procedures and disaster recovery before production.
+- Add external alerting, SIEM/archive anchoring, secret rotation procedures, database backups and disaster recovery before production.
 
 ### Network validation matrix
 
