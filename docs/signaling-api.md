@@ -71,6 +71,7 @@ The VMS backend signs a short-lived HS256 JWT with the configured session signin
 - `sub`: authenticated VMS client/user session identifier
 - `tenant_id`: tenant that owns the device
 - `device_id`: target Oxita device or gateway ID
+- `source_id`: optional for a legacy single-source gateway (defaults to `default`); required to select a configured source on a multi-camera gateway. The VMS must authorize the user for that camera before signing the grant.
 - `scopes`: must contain `media:view`
 - `exp`: required expiry; keep it short-lived
 - `iat`, `jti`: recommended
@@ -83,7 +84,7 @@ The P2P service validates signature, issuer, audience, expiry, tenant/device ass
 
 Authorization: `Bearer <VMS-signed-session-grant>`
 
-Returns a short-lived `session_id`, a one-session `client_token`, expiry and configured ICE server credentials. The device must already be connected. The service sends `session.request` to the device.
+Returns a short-lived `session_id`, a one-session `client_token`, expiry and configured ICE server credentials. The device must already be connected. The service sends `session.request` to the device with the authorized `source_id`, which the gateway resolves against its configured source registry.
 
 The VMS grant must only be minted after checking user, tenant, camera assignment, device status, role and live-view permission. A media grant does not authorize PTZ, reboot, network changes or firmware updates.
 
