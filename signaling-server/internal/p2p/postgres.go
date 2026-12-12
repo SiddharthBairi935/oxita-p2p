@@ -348,9 +348,11 @@ type TenantUsage struct {
  SessionLimit int `json:"session_limit"`
 }
 func (p *PostgresStore) SetTenantQuota(ctx context.Context,tenantID string,deviceLimit,sessionLimit int) error {
- _,err:=p.pool.Exec(ctx,`INSERT INTO p2p_tenant_quotas(tenant_id,device_limit,session_limit,updated_at) VALUES($1,$2,$3,NOW())
- ON CONFLICT(tenant_id) DO UPDATE SET device_limit=EXCLUDED.device_limit,session_limit=EXCLUDED.session_limit,updated_at=NOW()`,tenantID,deviceLimit,sessionLimit)
- return err
+ tx,err:=p.pool.Begin(ctx);if err!=nil{return err};defer tx.Rollback(ctx)
+ if _,err=tx.Exec(ctx,`SELECT pg_advisory_xact_lock(hashtext($1))`,tenantID);err!=nil{return err}
+ if _,err=tx.Exec(ctx,`INSERT INTO p2p_tenant_quotas(tenant_id,device_limit,session_limit,updated_at) VALUES($1,$2,$3,NOW())
+ ON CONFLICT(tenant_id) DO UPDATE SET device_limit=EXCLUDED.device_limit,session_limit=EXCLUDED.session_limit,updated_at=NOW()`,tenantID,deviceLimit,sessionLimit);err!=nil{return err}
+ return tx.Commit(ctx)
 }
 func (p *PostgresStore) TenantUsage(ctx context.Context,tenantID string,defaultDevices,defaultSessions int)(TenantUsage,error){
  usage:=TenantUsage{TenantID:tenantID,DeviceLimit:defaultDevices,SessionLimit:defaultSessions}
