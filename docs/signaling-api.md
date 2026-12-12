@@ -1,6 +1,6 @@
 # Signaling API — Development MVP
 
-The service now uses PostgreSQL for durable device credentials and active session records when configured. It remains a development milestone, not a production-ready control plane. Device presence and cross-instance signaling use PostgreSQL leases and a durable queue. The viewer WebSocket must remain sticky to the instance that created its session; the production Caddy proxy sets an affinity cookie.
+The service now uses PostgreSQL for durable device credentials and active session records when configured. It remains a development milestone, not a production-ready control plane. Device presence and cross-instance signaling use PostgreSQL leases and a durable queue. A viewer WebSocket may attach to any replica; the service hydrates its session from PostgreSQL and moves queued messages to the active viewer instance. The production Caddy proxy enables optional cookie affinity to reduce cross-instance hops.
 
 ## 1. Configuration
 
