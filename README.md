@@ -28,7 +28,7 @@ See [architecture](docs/architecture.md), [protocol draft](docs/protocol-v1.md),
 - [x] WebSocket signaling relay for offer/answer/ICE and session lifecycle messages.
 - [x] Optional STUN configuration and coturn REST shared-secret credential generation.
 - [x] PostgreSQL-backed device registry and session records, automatic initial schema creation, token rotation/revocation persistence, and expiry cleanup.
-- [x] Linux gateway agent foundation: reconnecting authenticated endpoint, RTSP H.264 ingest, Pion WebRTC offer/answer and ICE signaling, and container build.
+- [x] Linux gateway agent foundation: reconnecting authenticated endpoint, RTSP H.264 ingest, Pion WebRTC offer/answer and ICE signaling, per-session multi-camera source routing, and container build.
 - [x] Initial security hardening: route/IP rate limits, per-device concurrent-session cap, WebSocket origin allowlist, bounded pre-client signaling queue, direction-specific signaling message allowlists, active peer teardown on expiry/revocation/token rotation, security headers and optional TLS 1.3 listener.
 - [x] Go SDK helpers for authenticated device and VMS client signaling connections.
 - [x] Unit tests, Go race test/vet/build CI, non-root container and local coturn compose example.
@@ -37,10 +37,10 @@ See [architecture](docs/architecture.md), [protocol draft](docs/protocol-v1.md),
 
 - PostgreSQL persists device records and active session authorization data. Live WebSocket presence and pending signaling queues are process-local; on service restart, all old sessions are invalidated so a viewer cannot resume a grant whose device-side negotiation state no longer exists. Endpoints must reconnect.
 - Live device presence and signaling queues are process-local; multi-instance presence/routing is not implemented. This branch adds PostgreSQL audit-event storage (best-effort writes with logged failures) and atomic per-tenant device/active-session quotas. The quota defaults are 1,000 devices and 100 active sessions per tenant; configure them with `OXITA_P2P_TENANT_MAX_DEVICES` and `OXITA_P2P_TENANT_MAX_SESSIONS`.
-- The signaling relay does not carry video itself. The Linux gateway now has an H.264 RTSP-to-WebRTC path, but it has not yet been validated against a physical camera or remote client. The gateway currently requires H.264; H.265 transcoding and audio are not implemented.
+- The signaling relay does not carry video itself. The Linux gateway now has an H.264 RTSP-to-WebRTC path, but it has not yet been validated against a physical camera or remote client. The gateway currently requires H.264; H.265 transcoding and audio are not implemented. A gateway can route multiple configured RTSP cameras by `source_id` from the VMS grant.
 - coturn is a separate service and the sample compose file is for local development only.
 - Native firmware implementation is blocked on the target SoC, SDK, OS, encoder and resource budget.
-- VMS integration, C++/Dart WebRTC clients, native firmware, multi-camera gateway management, H.265/audio support and physical network interoperability remain outstanding.
+- VMS integration, C++/Dart WebRTC clients, native firmware, H.265/audio support and physical network interoperability remain outstanding.
 
 ## Run locally
 
