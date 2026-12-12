@@ -1,0 +1,101 @@
+package p2p
+
+import (
+ "context"
+ "encoding/json"
+ "errors"
+ "time"
+
+ "github.com/jackc/pgx/v5"
+)
+
+var ErrPresenceNotFound = errors.New("device has no live presence")
+
+type DevicePresence struct {
+ InstanceID string
+ ConnectionID string
+ LeaseUntil time.Time
+}
+
+type SessionRoute struct {
+ TenantID string
+ DeviceID string
+ OwnerInstanceID string
+ ExpiresAt time.Time
+}
+
+type ClusterSignal struct {
+ ID int64
+ TargetKind string
+ TargetID string
+ SessionID string
+ Message SignalMessage
+}
+
+// RegisterPresence uses a connection-specific lease so a stale socket cannot
+// remove a replacement connection's presence after reconnect.
+func (p *PostgresStore) RegisterPresence(ctx context.Context, deviceID, instanceID, connectionID string, lease time.Duration) error {
+ _,err:=p.pool.Exec(ctx,`INSERT INTO p2p_device_presence(device_id,instance_id,connection_id,lease_until)
+ VALUES($1,$2,$3,NOW()+($4 * INTERVAL '1 microsecond'))
+ ON CONFLICT(device_id) DO UPDATE SET instance_id=EXCLUDED.instance_id,connection_id=EXCLUDED.connection_id,lease_until=EXCLUDED.lease_until`,
+ deviceID,instanceID,connectionID,lease.Microseconds())
+ return err
+}
+func (p *PostgresStore) RefreshPresence(ctx context.Context, deviceID, instanceID, connectionID string, lease time.Duration) (bool,error) {
+ tag,err:=p.pool.Exec(ctx,`UPDATE p2p_device_presence SET lease_until=NOW()+($4 * INTERVAL '1 microsecond')
+ WHERE device_id=$1 AND instance_id=$2 AND connection_id=$3`,deviceID,instanceID,connectionID,lease.Microseconds())
+ return tag.RowsAffected()==1,err
+}
+func (p *PostgresStore) RemovePresence(ctx context.Context, deviceID, instanceID, connectionID string) error {
+ _,err:=p.pool.Exec(ctx,`DELETE FROM p2p_device_presence WHERE device_id=$1 AND instance_id=$2 AND connection_id=$3`,deviceID,instanceID,connectionID)
+ return err
+}
+func (p *PostgresStore) LookupPresence(ctx context.Context, deviceID string) (DevicePresence,error) {
+ var presence DevicePresence
+ err:=p.pool.QueryRow(ctx,`SELECT instance_id,connection_id,lease_until FROM p2p_device_presence WHERE device_id=$1 AND lease_until>NOW()`,deviceID).Scan(&presence.InstanceID,&presence.ConnectionID,&presence.LeaseUntil)
+ if errors.Is(err,pgx.ErrNoRows){return DevicePresence{},ErrPresenceNotFound}
+ return presence,err
+}
+func (p *PostgresStore) GetSessionRoute(ctx context.Context, sessionID string) (SessionRoute,error) {
+ var route SessionRoute
+ err:=p.pool.QueryRow(ctx,`SELECT tenant_id,device_id,owner_instance_id,expires_at FROM p2p_sessions WHERE session_id=$1 AND expires_at>NOW()`,sessionID).Scan(&route.TenantID,&route.DeviceID,&route.OwnerInstanceID,&route.ExpiresAt)
+ return route,err
+}
+func (p *PostgresStore) EnqueueSignal(ctx context.Context,targetInstance,targetKind,targetID,sessionID string,message SignalMessage) error {
+ payload,err:=json.Marshal(message); if err!=nil{return err}
+ _,err=p.pool.Exec(ctx,`INSERT INTO p2p_signal_queue(target_instance_id,target_kind,target_id,session_id,payload,expires_at)
+ VALUES($1,$2,$3,$4,$5::jsonb,NOW()+INTERVAL '2 minutes')`,targetInstance,targetKind,targetID,sessionID,string(payload))
+ return err
+}
+func (p *PostgresStore) ClaimSignals(ctx context.Context,instanceID string,limit int,lease time.Duration)([]ClusterSignal,error){
+ rows,err:=p.pool.Query(ctx,`
+ WITH picked AS (
+  SELECT message_id FROM p2p_signal_queue
+  WHERE target_instance_id=$1 AND expires_at>NOW()
+   AND (claimed_until IS NULL OR claimed_until<NOW())
+  ORDER BY message_id
+  FOR UPDATE SKIP LOCKED LIMIT $2
+ )
+ UPDATE p2p_signal_queue q SET claimed_until=NOW()+($3 * INTERVAL '1 microsecond'),attempts=attempts+1
+ FROM picked WHERE q.message_id=picked.message_id
+ RETURNING q.message_id,q.target_kind,q.target_id,q.session_id,q.payload`,
+ instanceID,limit,lease.Microseconds())
+ if err!=nil{return nil,err}
+ defer rows.Close()
+ result:=make([]ClusterSignal,0)
+ for rows.Next(){
+  var item ClusterSignal; var payload []byte
+  if err=rows.Scan(&item.ID,&item.TargetKind,&item.TargetID,&item.SessionID,&payload);err!=nil{return nil,err}
+  if err=json.Unmarshal(payload,&item.Message);err!=nil{return nil,err}
+  result=append(result,item)
+ }
+ return result,rows.Err()
+}
+func (p *PostgresStore) AckSignal(ctx context.Context,id int64) error {
+ _,err:=p.pool.Exec(ctx,`DELETE FROM p2p_signal_queue WHERE message_id=$1`,id);return err
+}
+func (p *PostgresStore) CleanupClusterState(ctx context.Context) error {
+ _,err:=p.pool.Exec(ctx,`DELETE FROM p2p_device_presence WHERE lease_until<NOW()-INTERVAL '2 minutes';
+ DELETE FROM p2p_signal_queue WHERE expires_at<NOW() OR (claimed_until<NOW()-INTERVAL '5 minutes' AND attempts>20);`)
+ return err
+}
