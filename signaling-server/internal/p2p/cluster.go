@@ -132,7 +132,7 @@ func(p *PostgresStore) RefreshSessionClient(ctx context.Context,id,instanceID,co
 func(p *PostgresStore) ClearSessionClient(ctx context.Context,id,instanceID,connectionID,ownerInstanceID string)error{
  tx,err:=p.pool.Begin(ctx);if err!=nil{return err};defer tx.Rollback(ctx)
  _,err=tx.Exec(ctx,`UPDATE p2p_sessions SET client_instance_id='',client_connection_id='',client_lease_until=NULL WHERE session_id=$1 AND client_instance_id=$2 AND client_connection_id=$3`,id,instanceID,connectionID);if err!=nil{return err}
- if ownerInstanceID!="" { if _,err=tx.Exec(ctx,`UPDATE p2p_signal_queue SET target_instance_id=$2 WHERE session_id=$1 AND target_kind='client' AND expires_at>NOW()`,id,ownerInstanceID);err!=nil{return err} }
+ if ownerInstanceID!="" { if _,err=tx.Exec(ctx,`UPDATE p2p_signal_queue SET target_instance_id=$2,claimed_until=NULL WHERE session_id=$1 AND target_kind='client' AND expires_at>NOW()`,id,ownerInstanceID);err!=nil{return err} }
  return tx.Commit(ctx)
 }
 func enqueueSignalTx(ctx context.Context,tx pgx.Tx,targetInstance,targetKind,targetID,sessionID string,message SignalMessage)error{
