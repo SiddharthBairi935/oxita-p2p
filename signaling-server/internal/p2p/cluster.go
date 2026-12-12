@@ -135,3 +135,9 @@ func(p *PostgresStore) ClearSessionClient(ctx context.Context,id,instanceID,conn
  if ownerInstanceID!="" { if _,err=tx.Exec(ctx,`UPDATE p2p_signal_queue SET target_instance_id=$2 WHERE session_id=$1 AND target_kind='client' AND expires_at>NOW()`,id,ownerInstanceID);err!=nil{return err} }
  return tx.Commit(ctx)
 }
+func enqueueSignalTx(ctx context.Context,tx pgx.Tx,targetInstance,targetKind,targetID,sessionID string,message SignalMessage)error{
+ payload,err:=json.Marshal(message);if err!=nil{return err}
+ _,err=tx.Exec(ctx,`INSERT INTO p2p_signal_queue(target_instance_id,target_kind,target_id,session_id,payload,expires_at)
+ VALUES($1,$2,$3,$4,$5::jsonb,NOW()+INTERVAL '2 minutes')`,targetInstance,targetKind,targetID,sessionID,string(payload))
+ return err
+}
