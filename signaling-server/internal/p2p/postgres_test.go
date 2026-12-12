@@ -52,6 +52,9 @@ func TestPostgresStoreIntegration(t *testing.T) {
  if usage.Devices!=2 || usage.ActiveSessions!=2 || usage.DeviceLimit!=2 || usage.SessionLimit!=2 { t.Fatalf("tenant usage mismatch: %#v",usage) }
  exported,err:=store.ListAuditEvents(ctx,d.Device.TenantID,0,100);if err!=nil{t.Fatal(err)}
  if len(exported)<3 || exported[0].EventHash=="" { t.Fatalf("audit export missing events/hash chain: %#v",exported) }
+ verified,err:=store.VerifyAuditChain(ctx,d.Device.TenantID);if err!=nil || !verified.Verified || verified.Events<3 { t.Fatalf("audit chain verification=%#v err=%v",verified,err) }
+ if _,err=store.pool.Exec(ctx,`UPDATE p2p_audit_events SET action='tampered' WHERE event_id=$1`,exported[0].ID);err==nil { t.Fatal("append-only audit trigger allowed event mutation") }
+ if _,err=store.PruneAuditBefore(ctx,time.Now().Add(time.Hour));err!=nil { t.Fatalf("audit retention prune failed: %v",err) }
  allowed,err:=store.AllowRate(ctx,id+"-rate",1,time.Minute); if err!=nil { t.Fatal(err) }
  if !allowed { t.Fatal("first shared rate-limit request should be allowed") }
  allowed,err=store.AllowRate(ctx,id+"-rate",1,time.Minute); if err!=nil { t.Fatal(err) }
