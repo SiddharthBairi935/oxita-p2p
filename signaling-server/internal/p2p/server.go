@@ -85,8 +85,8 @@ func (s *Server) ValidateConfig() error {
 }
 func (s *Server) ConfigureStore(ctx context.Context, store *PostgresStore) error {
  if store == nil { return ErrStoreNotConfigured }
- // Live peer connections and pending signaling queues are process-local. Never
- // resurrect authorization sessions after a restart without their peer state.
+ // Session authorization and routing are shared in PostgreSQL. A restarted replica
+ // rehydrates viewer sessions when a client WebSocket attaches; live sockets reconnect.
  devices,_,err:=store.Load(ctx); if err!=nil { return err }
 
  s.mu.Lock()
