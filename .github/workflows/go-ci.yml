@@ -67,9 +67,12 @@ jobs:
       - name: Resolve and verify dependencies
         run: go mod tidy
       - name: Start local coturn relay
-        run: docker run -d --name oxita-turn --network host coturn/coturn:4.6.2 -n --log-file=stdout --fingerprint --lt-cred-mech --user=test:test --realm=oxita.test --listening-port=3478 --listening-ip=127.0.0.1 --relay-ip=127.0.0.1 --min-port=49160 --max-port=49200 --no-cli
+        run: docker run -d --name oxita-turn --network host coturn/coturn:4.6.2 -n --log-file=stdout --fingerprint --lt-cred-mech --user=test:test --realm=oxita.test --listening-port=3478 --listening-ip=127.0.0.1 --relay-ip=127.0.0.1 --allow-loopback-peers --min-port=49160 --max-port=49200 --no-cli
       - name: Test
         run: go test -race ./...
+      - name: Dump coturn logs on failure
+        if: failure()
+        run: docker logs oxita-turn
       - name: Vet
         run: go vet ./...
       - name: Build
