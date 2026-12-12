@@ -59,9 +59,11 @@ type Server struct{
 	rate map[string]rateWindow
 	tenantMaxDevices int
 	tenantMaxSessions int
+	instanceID string
 }
 func NewFromEnv()*Server{
-	return &Server{enrollmentKey:os.Getenv("OXITA_P2P_ENROLLMENT_KEY"),sessionKey:os.Getenv("OXITA_P2P_SESSION_SIGNING_KEY"),stunURLs:splitCSV(os.Getenv("OXITA_P2P_STUN_URLS")),turnURLs:splitCSV(os.Getenv("OXITA_P2P_TURN_URLS")),turnSecret:os.Getenv("OXITA_P2P_TURN_SHARED_SECRET"),allowedOrigins:splitCSV(os.Getenv("OXITA_P2P_ALLOWED_ORIGINS")),rate:map[string]rateWindow{},tenantMaxDevices:envPositiveInt("OXITA_P2P_TENANT_MAX_DEVICES",1000),tenantMaxSessions:envPositiveInt("OXITA_P2P_TENANT_MAX_SESSIONS",100),devices:map[string]deviceRecord{},online:map[string]*peer{},sessions:map[string]*sessionRecord{}}
+	instanceID:=strings.TrimSpace(os.Getenv("OXITA_P2P_INSTANCE_ID")); if instanceID=="" { instanceID,_=randomToken(12) }
+	return &Server{enrollmentKey:os.Getenv("OXITA_P2P_ENROLLMENT_KEY"),sessionKey:os.Getenv("OXITA_P2P_SESSION_SIGNING_KEY"),stunURLs:splitCSV(os.Getenv("OXITA_P2P_STUN_URLS")),turnURLs:splitCSV(os.Getenv("OXITA_P2P_TURN_URLS")),turnSecret:os.Getenv("OXITA_P2P_TURN_SHARED_SECRET"),allowedOrigins:splitCSV(os.Getenv("OXITA_P2P_ALLOWED_ORIGINS")),rate:map[string]rateWindow{},tenantMaxDevices:envPositiveInt("OXITA_P2P_TENANT_MAX_DEVICES",1000),tenantMaxSessions:envPositiveInt("OXITA_P2P_TENANT_MAX_SESSIONS",100),instanceID:instanceID,devices:map[string]deviceRecord{},online:map[string]*peer{},sessions:map[string]*sessionRecord{}}
 }
 func (s *Server) ValidateConfig() error {
 	if len(s.enrollmentKey) < 32 {
@@ -159,7 +161,11 @@ func(s *Server)deviceSocket(w http.ResponseWriter,r *http.Request){
 	s.mu.RLock();record,ok:=s.devices[id];s.mu.RUnlock()
 	if !ok||token==""||!secureEqual(hashToken(token),record.TokenHash){writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"unauthorized"});return}
 	conn,err:=websocket.Accept(w,r,&websocket.AcceptOptions{OriginPatterns:s.allowedOrigins});if err!=nil{return};conn.SetReadLimit(maxSignalBytes)
-	p:=&peer{conn:conn};s.mu.Lock();old:=s.online[id];s.online[id]=p;s.mu.Unlock()
+	p:=&peer{conn:conn}
+ connectionID,_:=randomToken(12)
+ if s.store!=nil { ctx,cancel:=context.WithTimeout(r.Context(),3*time.Second); err:=s.store.RegisterPresence(ctx,id,s.instanceID,connectionID,30*time.Second); cancel(); if err!=nil { _=conn.Close(websocket.StatusInternalError,"presence registration failed"); return } }
+ s.mu.Lock();old:=s.online[id];s.online[id]=p;s.mu.Unlock()
+ if s.store!=nil { go s.refreshPresence(r.Context(),id,connectionID) }
 	if old!=nil{_ = old.conn.Close(websocket.StatusPolicyViolation,"device reconnected")}
 	defer func(){s.handleDeviceDisconnect(id,p);_ = conn.Close(websocket.StatusNormalClosure,"device disconnected")}()
 	for{
@@ -167,8 +173,17 @@ func(s *Server)deviceSocket(w http.ResponseWriter,r *http.Request){
 		var msg SignalMessage
 		if json.Unmarshal(data,&msg)!=nil||!validDeviceSignalType(msg.Type)||msg.SessionID==""{continue}
 		s.mu.RLock();session:=s.sessions[msg.SessionID];s.mu.RUnlock()
-		if session==nil||session.DeviceID!=id||time.Now().After(session.ExpiresAt){continue}
-		session.writeClient(r.Context(),msg)
+		if session==nil {
+         if s.store==nil { continue }
+         route,routeErr:=s.store.GetSessionRoute(r.Context(),msg.SessionID)
+         if routeErr!=nil || route.DeviceID!=id { continue }
+         if route.OwnerInstanceID!=s.instanceID {
+          _=s.store.EnqueueSignal(r.Context(),route.OwnerInstanceID,"client",msg.SessionID,msg.SessionID,msg)
+          continue
+         }
+        }
+        if session==nil||session.DeviceID!=id||time.Now().After(session.ExpiresAt){continue}
+        session.writeClient(r.Context(),msg)
 		if msg.Type=="session.close" || msg.Type=="session.failed" { s.deleteSession(msg.SessionID) }
 	}
 }
@@ -179,8 +194,10 @@ func(s *Server)createSession(w http.ResponseWriter,r *http.Request){
  s.mu.Lock()
  device,ok:=s.devices[claims.DeviceID]
  devicePeer:=s.online[claims.DeviceID]
+ deviceInstanceID:=s.instanceID
+ if devicePeer==nil && s.store!=nil { presence,presenceErr:=s.store.LookupPresence(r.Context(),claims.DeviceID); if presenceErr==nil { deviceInstanceID=presence.InstanceID } else { deviceInstanceID="" } }
  if !ok||device.Device.TenantID!=claims.TenantID{s.mu.Unlock();writeJSON(w,http.StatusNotFound,map[string]string{"error":"device_not_found"});return}
- if devicePeer==nil{s.mu.Unlock();writeJSON(w,http.StatusConflict,map[string]string{"error":"device_offline"});return}
+ if deviceInstanceID==""{s.mu.Unlock();writeJSON(w,http.StatusConflict,map[string]string{"error":"device_offline"});return}
  sourceID:=strings.TrimSpace(claims.SourceID); if device.Device.EndpointType==EndpointGateway && sourceID=="" { sourceID="default" }
  active:=0
  for _,existing:=range s.sessions{if existing.DeviceID==claims.DeviceID{active++}}
@@ -189,7 +206,7 @@ func(s *Server)createSession(w http.ResponseWriter,r *http.Request){
  clientToken,err:=randomToken(32);if err!=nil{s.mu.Unlock();writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"token_generation_failed"});return}
  expires:=time.Now().Add(sessionTTL)
  session:=&sessionRecord{ID:id,TenantID:claims.TenantID,DeviceID:claims.DeviceID,ClientHash:hashToken(clientToken),ExpiresAt:expires}
- if s.store!=nil { if err:=s.store.SaveSession(r.Context(),session,s.tenantMaxSessions);err!=nil{s.mu.Unlock();if errors.Is(err,ErrTenantQuotaExceeded){writeJSON(w,http.StatusTooManyRequests,map[string]string{"error":"tenant_session_quota_exceeded"});return};writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"session_persistence_failed"});return} }
+ if s.store!=nil { if err:=s.store.SaveSession(r.Context(),session,s.tenantMaxSessions,s.instanceID);err!=nil{s.mu.Unlock();if errors.Is(err,ErrTenantQuotaExceeded){writeJSON(w,http.StatusTooManyRequests,map[string]string{"error":"tenant_session_quota_exceeded"});return};writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"session_persistence_failed"});return} }
  s.sessions[id]=session
  s.mu.Unlock()
  if err:=devicePeer.write(r.Context(),SignalMessage{Type:"session.request",SessionID:id,Payload:map[string]any{"client_id":claims.Subject,"source_id":sourceID,"expires_at":expires,"ice_servers":s.iceServers()}});err!=nil{s.deleteSession(id);writeJSON(w,http.StatusBadGateway,map[string]string{"error":"device_unreachable"});return}
@@ -201,7 +218,10 @@ func(s *Server)clientSocket(w http.ResponseWriter,r *http.Request){
 	id:=r.PathValue("sessionID");token:=bearer(r.Header.Get("Authorization"))
 	s.mu.Lock();session:=s.sessions[id]
 	if session==nil||time.Now().After(session.ExpiresAt)||token==""||!secureEqual(hashToken(token),session.ClientHash){s.mu.Unlock();writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"invalid_or_expired_session"});return}
-	if s.online[session.DeviceID]==nil{s.mu.Unlock();writeJSON(w,http.StatusConflict,map[string]string{"error":"device_offline"});return}
+	if s.online[session.DeviceID]==nil {
+  if s.store==nil { s.mu.Unlock();writeJSON(w,http.StatusConflict,map[string]string{"error":"device_offline"});return }
+  if _,err:=s.store.LookupPresence(r.Context(),session.DeviceID);err!=nil { s.mu.Unlock();writeJSON(w,http.StatusConflict,map[string]string{"error":"device_offline"});return }
+ }
 	session.clientMu.Lock()
 	if session.Client!=nil{session.clientMu.Unlock();s.mu.Unlock();writeJSON(w,http.StatusConflict,map[string]string{"error":"session_client_already_connected"});return}
 	conn,err:=websocket.Accept(w,r,&websocket.AcceptOptions{OriginPatterns:s.allowedOrigins});if err!=nil{session.clientMu.Unlock();s.mu.Unlock();return};conn.SetReadLimit(maxSignalBytes)
@@ -210,10 +230,47 @@ func(s *Server)clientSocket(w http.ResponseWriter,r *http.Request){
 	for _,queued:=range pending { if err:=client.write(r.Context(),queued); err!=nil { _=conn.Close(websocket.StatusInternalError,"pending signaling delivery failed"); return } }
 	for{_,data,err:=conn.Read(r.Context());if err!=nil{return};var msg SignalMessage
 		if json.Unmarshal(data,&msg)!=nil||msg.SessionID!=id||!validClientSignalType(msg.Type){continue}
-		s.mu.RLock();target:=s.online[session.DeviceID];s.mu.RUnlock();if target==nil{return}
-		if target.write(r.Context(),msg)!=nil{return}
+		s.mu.RLock();target:=s.online[session.DeviceID];s.mu.RUnlock()
+        if target!=nil { if target.write(r.Context(),msg)!=nil{return} } else {
+         if s.store==nil { return }
+         presence,err:=s.store.LookupPresence(r.Context(),session.DeviceID)
+         if err!=nil || s.store.EnqueueSignal(r.Context(),presence.InstanceID,"device",session.DeviceID,id,msg)!=nil { return }
+        }
 		if msg.Type=="session.close" || msg.Type=="session.failed" { s.deleteSession(id); return }
 	}
+}
+func(s *Server) refreshPresence(ctx context.Context,deviceID,connectionID string) {
+ ticker:=time.NewTicker(10*time.Second); defer ticker.Stop()
+ for { select { case <-ctx.Done(): return; case <-ticker.C:
+  c,cancel:=context.WithTimeout(ctx,3*time.Second)
+  ok,err:=s.store.RefreshPresence(c,deviceID,s.instanceID,connectionID,30*time.Second); cancel()
+  if err!=nil || !ok { s.mu.Lock(); if current:=s.online[deviceID]; current!=nil { /* socket loop will close on context or next failed operation */ }; s.mu.Unlock(); return }
+ } }
+}
+func(s *Server) RunCluster(ctx context.Context) {
+ if s.store==nil { return }
+ ticker:=time.NewTicker(150*time.Millisecond); defer ticker.Stop()
+ for { select { case <-ctx.Done(): return; case <-ticker.C:
+  c,cancel:=context.WithTimeout(ctx,2*time.Second)
+  messages,err:=s.store.ClaimSignals(c,s.instanceID,64,10*time.Second)
+  if err==nil { for _,item:=range messages { if s.deliverClusterSignal(c,item)==nil { _=s.store.AckSignal(c,item.ID) } } }
+  _=s.store.CleanupClusterState(c)
+  cancel()
+ } }
+}
+func(s *Server) deliverClusterSignal(ctx context.Context,item ClusterSignal) error {
+ switch item.TargetKind {
+ case "device":
+  s.mu.RLock(); target:=s.online[item.TargetID]; s.mu.RUnlock()
+  if target==nil { return errors.New("target device is not connected to this instance") }
+  return target.write(ctx,item.Message)
+ case "client":
+  s.mu.RLock(); session:=s.sessions[item.SessionID]; s.mu.RUnlock()
+  if session==nil { return errors.New("target session is not owned by this instance") }
+  session.writeClient(ctx,item.Message)
+  return nil
+ default: return errors.New("unknown signaling queue target kind")
+ }
 }
 func(s *Server) audit(ctx context.Context,event AuditEvent) { if s.store==nil{return}; c,cancel:=context.WithTimeout(ctx,2*time.Second); defer cancel(); if err:=s.store.WriteAudit(c,event); err!=nil { log.Printf("P2P audit persistence failed action=%s device=%s session=%s: %v",event.Action,event.DeviceID,event.SessionID,err) } }
 func(s *Server)iceServers()[]ICEServer{
