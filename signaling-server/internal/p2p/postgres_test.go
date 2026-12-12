@@ -13,6 +13,7 @@ func TestPostgresStoreIntegration(t *testing.T) {
  if dsn=="" { t.Skip("OXITA_P2P_TEST_DATABASE_URL is not configured") }
  ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second); defer cancel()
  store,err:=OpenPostgresStore(ctx,dsn); if err!=nil { t.Fatal(err) }; defer store.Close()
+ if err=store.SetTenantQuota(ctx,"test-tenant",1,1);err!=nil{t.Fatal(err)}
  id:="test-device-"+time.Now().Format("20060102150405.000000000")
  d:=deviceRecord{Device:Device{ID:id,TenantID:"test-tenant",DisplayName:"Integration camera",EndpointType:EndpointCamera,CreatedAt:time.Now().UTC()},TokenHash:hashToken("integration-secret")}
  if err=store.SaveDevice(ctx,d,1); err!=nil { t.Fatal(err) }
@@ -20,29 +21,30 @@ func TestPostgresStoreIntegration(t *testing.T) {
  // A tenant may create one device and one active session under this test quota.
  other:=d; other.Device.ID=id+"-over-quota"
  if err=store.SaveDevice(ctx,other,1); err!=ErrTenantQuotaExceeded { t.Fatalf("device quota error=%v, want ErrTenantQuotaExceeded",err) }
+ ownerInstance:="owner-"+id;viewerInstance:="viewer-"+id;deviceInstance:="device-"+id
  s:=&sessionRecord{ID:id+"-session",TenantID:d.Device.TenantID,DeviceID:id,ClientHash:hashToken("client-secret"),ExpiresAt:time.Now().Add(time.Minute)}
- if err=store.SaveSession(ctx,s,1,"test-instance"); err!=nil { t.Fatal(err) }
+ if err=store.SaveSession(ctx,s,1,ownerInstance); err!=nil { t.Fatal(err) }
  // A viewer may connect to a different signaling replica than the session creator.
- if err=store.EnqueueSignal(ctx,"test-instance","client",s.ID,s.ID,SignalMessage{Type:"session.offer",SessionID:s.ID});err!=nil{t.Fatal(err)}
- attached,err:=store.AttachSessionClient(ctx,s.ID,"viewer-instance","viewer-connection",30*time.Second);if err!=nil||!attached{t.Fatalf("viewer attach=%v err=%v",attached,err)}
- route,err:=store.GetSessionRoute(ctx,s.ID);if err!=nil||route.ClientInstanceID!="viewer-instance"{t.Fatalf("viewer route=%#v err=%v",route,err)}
- ownerQueue,err:=store.ClaimSignals(ctx,"test-instance",10,5*time.Second);if err!=nil||len(ownerQueue)!=0{t.Fatalf("owner queue should have moved to viewer: %#v err=%v",ownerQueue,err)}
- viewerQueue,err:=store.ClaimSignals(ctx,"viewer-instance",10,5*time.Second);if err!=nil||len(viewerQueue)!=1{t.Fatalf("viewer queue=%#v err=%v",viewerQueue,err)}
+ if err=store.EnqueueSignal(ctx,ownerInstance,"client",s.ID,s.ID,SignalMessage{Type:"session.offer",SessionID:s.ID});err!=nil{t.Fatal(err)}
+ attached,err:=store.AttachSessionClient(ctx,s.ID,viewerInstance,"viewer-connection",30*time.Second);if err!=nil||!attached{t.Fatalf("viewer attach=%v err=%v",attached,err)}
+ route,err:=store.GetSessionRoute(ctx,s.ID);if err!=nil||route.ClientInstanceID!=viewerInstance{t.Fatalf("viewer route=%#v err=%v",route,err)}
+ ownerQueue,err:=store.ClaimSignals(ctx,ownerInstance,10,5*time.Second);if err!=nil||len(ownerQueue)!=0{t.Fatalf("owner queue should have moved to viewer: %#v err=%v",ownerQueue,err)}
+ viewerQueue,err:=store.ClaimSignals(ctx,viewerInstance,10,5*time.Second);if err!=nil||len(viewerQueue)!=1{t.Fatalf("viewer queue=%#v err=%v",viewerQueue,err)}
  if err=store.AckSignal(ctx,viewerQueue[0].ID);err!=nil{t.Fatal(err)}
- if err=store.ClearSessionClient(ctx,s.ID,"viewer-instance","viewer-connection","test-instance");err!=nil{t.Fatal(err)}
+ if err=store.ClearSessionClient(ctx,s.ID,viewerInstance,"viewer-connection",ownerInstance);err!=nil{t.Fatal(err)}
  extraSession:=&sessionRecord{ID:id+"-session-over",TenantID:d.Device.TenantID,DeviceID:id,ClientHash:hashToken("other-client"),ExpiresAt:time.Now().Add(time.Minute)}
- if err=store.SaveSession(ctx,extraSession,1,"test-instance"); err!=ErrTenantQuotaExceeded { t.Fatalf("session quota error=%v, want ErrTenantQuotaExceeded",err) }
+ if err=store.SaveSession(ctx,extraSession,1,ownerInstance); err!=ErrTenantQuotaExceeded { t.Fatalf("session quota error=%v, want ErrTenantQuotaExceeded",err) }
  // Presence leases are connection-specific: stale disconnects must not erase
  // a replacement connection registered by another instance.
  connectionID:="connection-a"
- if err=store.RegisterPresence(ctx,id,"instance-a",connectionID,30*time.Second); err!=nil { t.Fatal(err) }
- presence,err:=store.LookupPresence(ctx,id); if err!=nil || presence.InstanceID!="instance-a" { t.Fatalf("presence=%#v err=%v",presence,err) }
- if err=store.RegisterPresence(ctx,id,"instance-b","connection-b",30*time.Second); err!=nil { t.Fatal(err) }
- if err=store.RemovePresence(ctx,id,"instance-a",connectionID); err!=nil { t.Fatal(err) }
- presence,err=store.LookupPresence(ctx,id); if err!=nil || presence.InstanceID!="instance-b" || presence.ConnectionID!="connection-b" { t.Fatalf("stale disconnect removed replacement presence: %#v err=%v",presence,err) }
- refreshed,err:=store.RefreshPresence(ctx,id,"instance-b","connection-b",30*time.Second); if err!=nil || !refreshed { t.Fatalf("presence refresh=%v err=%v",refreshed,err) }
- if err=store.EnqueueSignal(ctx,"instance-b","device",id,s.ID,SignalMessage{Type:"session.request",SessionID:s.ID}); err!=nil { t.Fatal(err) }
- queued,err:=store.ClaimSignals(ctx,"instance-b",10,5*time.Second); if err!=nil || len(queued)!=1 || queued[0].Message.Type!="session.request" { t.Fatalf("queued=%#v err=%v",queued,err) }
+ if err=store.RegisterPresence(ctx,id,"instance-a-"+id,connectionID,30*time.Second); err!=nil { t.Fatal(err) }
+ presence,err:=store.LookupPresence(ctx,id); if err!=nil || presence.InstanceID!="instance-a-"+id { t.Fatalf("presence=%#v err=%v",presence,err) }
+ if err=store.RegisterPresence(ctx,id,deviceInstance,"connection-b",30*time.Second); err!=nil { t.Fatal(err) }
+ if err=store.RemovePresence(ctx,id,"instance-a-"+id,connectionID); err!=nil { t.Fatal(err) }
+ presence,err=store.LookupPresence(ctx,id); if err!=nil || presence.InstanceID!=deviceInstance || presence.ConnectionID!="connection-b" { t.Fatalf("stale disconnect removed replacement presence: %#v err=%v",presence,err) }
+ refreshed,err:=store.RefreshPresence(ctx,id,deviceInstance,"connection-b",30*time.Second); if err!=nil || !refreshed { t.Fatalf("presence refresh=%v err=%v",refreshed,err) }
+ if err=store.EnqueueSignal(ctx,deviceInstance,"device",id,s.ID,SignalMessage{Type:"session.request",SessionID:s.ID}); err!=nil { t.Fatal(err) }
+ queued,err:=store.ClaimSignals(ctx,deviceInstance,10,5*time.Second); if err!=nil || len(queued)!=1 || queued[0].Message.Type!="session.request" { t.Fatalf("queued=%#v err=%v",queued,err) }
  if err=store.AckSignal(ctx,queued[0].ID); err!=nil { t.Fatal(err) }
  if err=store.WriteAudit(ctx,AuditEvent{Action:"test.audit",ActorKind:"test",TenantID:d.Device.TenantID,DeviceID:id,Metadata:[]byte(`{"source":"integration-test"}`)}); err!=nil { t.Fatal(err) }
  var auditCount int
@@ -83,7 +85,7 @@ func TestPostgresStoreIntegration(t *testing.T) {
  if !foundDevice||foundSession { t.Fatalf("rotation should persist new token and invalidate sessions: device=%v staleSession=%v",foundDevice,foundSession) }
  // A signaling process restart has no surviving WebSocket peers or pending
  // messages, so previously active sessions must not be resurrected.
- if err=store.SaveSession(ctx,s,1,"test-instance"); err!=nil { t.Fatal(err) }
+ if err=store.SaveSession(ctx,s,1,ownerInstance); err!=nil { t.Fatal(err) }
  if err=store.DeleteAllSessions(ctx); err!=nil { t.Fatal(err) }
  _,sessions,err=store.Load(ctx); if err!=nil { t.Fatal(err) }
  for _,got:=range sessions { if got.ID==s.ID { t.Fatal("stale session survived DeleteAllSessions") } }
