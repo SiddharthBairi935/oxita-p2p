@@ -20,9 +20,9 @@ func TestPostgresStoreIntegration(t *testing.T) {
  other:=d; other.Device.ID=id+"-over-quota"
  if err=store.SaveDevice(ctx,other,1); err!=ErrTenantQuotaExceeded { t.Fatalf("device quota error=%v, want ErrTenantQuotaExceeded",err) }
  s:=&sessionRecord{ID:id+"-session",TenantID:d.Device.TenantID,DeviceID:id,ClientHash:hashToken("client-secret"),ExpiresAt:time.Now().Add(time.Minute)}
- if err=store.SaveSession(ctx,s,1); err!=nil { t.Fatal(err) }
+ if err=store.SaveSession(ctx,s,1,"test-instance"); err!=nil { t.Fatal(err) }
  extraSession:=&sessionRecord{ID:id+"-session-over",TenantID:d.Device.TenantID,DeviceID:id,ClientHash:hashToken("other-client"),ExpiresAt:time.Now().Add(time.Minute)}
- if err=store.SaveSession(ctx,extraSession,1); err!=ErrTenantQuotaExceeded { t.Fatalf("session quota error=%v, want ErrTenantQuotaExceeded",err) }
+ if err=store.SaveSession(ctx,extraSession,1,"test-instance"); err!=ErrTenantQuotaExceeded { t.Fatalf("session quota error=%v, want ErrTenantQuotaExceeded",err) }
  if err=store.WriteAudit(ctx,AuditEvent{Action:"test.audit",ActorKind:"test",TenantID:d.Device.TenantID,DeviceID:id,Metadata:[]byte(`{"source":"integration-test"}`)}); err!=nil { t.Fatal(err) }
  var auditCount int
  if err=store.pool.QueryRow(ctx,`SELECT COUNT(*) FROM p2p_audit_events WHERE action='test.audit' AND device_id=$1`,id).Scan(&auditCount); err!=nil { t.Fatal(err) }
@@ -45,7 +45,7 @@ func TestPostgresStoreIntegration(t *testing.T) {
  if !foundDevice||foundSession { t.Fatalf("rotation should persist new token and invalidate sessions: device=%v staleSession=%v",foundDevice,foundSession) }
  // A signaling process restart has no surviving WebSocket peers or pending
  // messages, so previously active sessions must not be resurrected.
- if err=store.SaveSession(ctx,s,1); err!=nil { t.Fatal(err) }
+ if err=store.SaveSession(ctx,s,1,"test-instance"); err!=nil { t.Fatal(err) }
  if err=store.DeleteAllSessions(ctx); err!=nil { t.Fatal(err) }
  _,sessions,err=store.Load(ctx); if err!=nil { t.Fatal(err) }
  for _,got:=range sessions { if got.ID==s.ID { t.Fatal("stale session survived DeleteAllSessions") } }
