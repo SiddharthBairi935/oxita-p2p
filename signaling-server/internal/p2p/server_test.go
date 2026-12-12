@@ -108,3 +108,13 @@ func TestDeleteExpiredSessionsRemovesExpiredAndKeepsLiveSessions(t *testing.T) {
 	if _, ok := s.sessions[expired.ID]; ok { t.Fatal("expired session remained in memory") }
 	if _, ok := s.sessions[live.ID]; !ok { t.Fatal("live session was removed") }
 }
+
+func TestReadyzFailsWhenStoreIsNotConfigured(t *testing.T) {
+	s := testServer()
+	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("readyz status=%d, want %d", rec.Code, http.StatusServiceUnavailable)
+	}
+}
