@@ -23,9 +23,11 @@ func main() {
 	if err := p2pServer.ValidateConfig(); err != nil {
 		log.Fatalf("P2P configuration is invalid: %v", err)
 	}
+	var store *p2p.PostgresStore
 	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
 		storeCtx, storeCancel := context.WithTimeout(context.Background(), 15*time.Second)
-		store, err := p2p.OpenPostgresStore(storeCtx, dsn)
+		var err error
+		store, err = p2p.OpenPostgresStore(storeCtx, dsn)
 		if err != nil { log.Fatalf("PostgreSQL initialization failed: %v", err) }
 		if err = p2pServer.ConfigureStore(storeCtx, store); err != nil { log.Fatalf("PostgreSQL state load failed: %v", err) }
 		storeCancel()
