@@ -21,6 +21,12 @@ CREATE TABLE IF NOT EXISTS p2p_sessions (
 );
 ALTER TABLE p2p_sessions ADD COLUMN IF NOT EXISTS owner_instance_id TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS p2p_sessions_expiry_idx ON p2p_sessions(expires_at);
+CREATE TABLE IF NOT EXISTS p2p_rate_limits (
+ rate_key TEXT PRIMARY KEY,
+ window_started_at TIMESTAMPTZ NOT NULL,
+ request_count INTEGER NOT NULL CHECK (request_count > 0)
+);
+CREATE INDEX IF NOT EXISTS p2p_rate_limits_window_idx ON p2p_rate_limits(window_started_at);
 
 CREATE TABLE IF NOT EXISTS p2p_audit_events (
  event_id BIGSERIAL PRIMARY KEY,
