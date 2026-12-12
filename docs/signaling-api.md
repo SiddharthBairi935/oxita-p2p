@@ -156,3 +156,8 @@ A deployment is not validated until tested with:
 8. Sustained multi-camera sessions with CPU, memory, bitrate and TURN bandwidth monitoring.
 
 No real-world NAT/TURN or physical-camera test has been run by this repository workflow.
+
+
+## Multi-instance routing
+
+All signaling instances share PostgreSQL. Device WebSocket connections register a connection-specific lease in `p2p_device_presence`; each instance refreshes its lease while the socket is alive. Session rows record the owning signaling instance. If a viewer request reaches a different instance from the device connection, the service writes a short-lived message to `p2p_signal_queue`; the owning instance claims and forwards it to the local WebSocket. Device-originated offers/ICE are routed back to the session owner in the same way. Queue rows use expiring claims and are retried after worker loss; delivery is at-least-once, not exactly-once. Deploy all replicas behind a WebSocket-capable load balancer and use the same PostgreSQL database. Configure unique instance IDs if operators need stable observability labels.
