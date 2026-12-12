@@ -255,7 +255,9 @@ func appendAuditTx(ctx context.Context,tx pgx.Tx,event AuditEvent) error {
  metadata:=event.Metadata
  if len(metadata)==0 { metadata=[]byte(`{}`) }
  if !json.Valid(metadata) { return errors.New("audit metadata must be valid JSON") }
- if event.OccurredAt.IsZero() { event.OccurredAt=time.Now().UTC() }
+ if event.OccurredAt.IsZero() { event.OccurredAt=time.Now().UTC() }; event.OccurredAt=event.OccurredAt.UTC().Truncate(time.Microsecond)
+ var normalizedMetadata string
+ if err:=tx.QueryRow(ctx,`SELECT $1::jsonb::text`,string(metadata)).Scan(&normalizedMetadata);err!=nil{return err}; metadata=[]byte(normalizedMetadata)
  if _,err:=tx.Exec(ctx,`SELECT pg_advisory_xact_lock(hashtext($1))` ,"oxita-p2p-audit-chain:"+event.TenantID);err!=nil{return err}
  var previous []byte
  err:=tx.QueryRow(ctx,`SELECT event_hash FROM p2p_audit_events WHERE tenant_id=$1 AND event_hash IS NOT NULL ORDER BY event_id DESC LIMIT 1`,event.TenantID).Scan(&previous)
