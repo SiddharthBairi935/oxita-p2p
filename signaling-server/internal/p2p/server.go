@@ -58,12 +58,31 @@ type Server struct{
 func NewFromEnv()*Server{
 	return &Server{enrollmentKey:os.Getenv("OXITA_P2P_ENROLLMENT_KEY"),sessionKey:os.Getenv("OXITA_P2P_SESSION_SIGNING_KEY"),stunURLs:splitCSV(os.Getenv("OXITA_P2P_STUN_URLS")),turnURLs:splitCSV(os.Getenv("OXITA_P2P_TURN_URLS")),turnSecret:os.Getenv("OXITA_P2P_TURN_SHARED_SECRET"),allowedOrigins:splitCSV(os.Getenv("OXITA_P2P_ALLOWED_ORIGINS")),rate:map[string]rateWindow{},devices:map[string]deviceRecord{},online:map[string]*peer{},sessions:map[string]*sessionRecord{}}
 }
+func (s *Server) ValidateConfig() error {
+	if len(s.enrollmentKey) < 32 {
+		return fmt.Errorf("OXITA_P2P_ENROLLMENT_KEY must contain at least 32 bytes")
+	}
+	if len(s.sessionKey) < 32 {
+		return fmt.Errorf("OXITA_P2P_SESSION_SIGNING_KEY must contain at least 32 bytes")
+	}
+	if len(s.turnURLs) > 0 && len(s.turnSecret) < 32 {
+		return fmt.Errorf("OXITA_P2P_TURN_SHARED_SECRET must contain at least 32 bytes when TURN URLs are configured")
+	}
+	for _, raw := range append(append([]string{}, s.stunURLs...), s.turnURLs...) {
+		if !(strings.HasPrefix(raw, "stun:") || strings.HasPrefix(raw, "stuns:") || strings.HasPrefix(raw, "turn:") || strings.HasPrefix(raw, "turns:")) {
+			return fmt.Errorf("unsupported ICE server URL scheme: %q", raw)
+		}
+	}
+	return nil
+}
 func (s *Server) ConfigureStore(ctx context.Context, store *PostgresStore) error {
  if store == nil { return ErrStoreNotConfigured }
- devices,sessions,err:=store.Load(ctx); if err!=nil { return err }
+ // Live peer connections and pending signaling queues are process-local. Never
+ // resurrect authorization sessions after a restart without their peer state.
+ devices,_,err:=store.Load(ctx); if err!=nil { return err }
+ if err=store.DeleteAllSessions(ctx); err!=nil { return fmt.Errorf("invalidate sessions from previous process: %w",err) }
  s.mu.Lock()
  for _,d:=range devices { s.devices[d.Device.ID]=d }
- for _,session:=range sessions { s.sessions[session.ID]=session }
  s.store=store
  s.mu.Unlock()
  return nil
@@ -79,7 +98,7 @@ func(s *Server)Handler()http.Handler{
 	mux.HandleFunc("POST /v1/sessions",s.rateLimit(60,time.Minute,s.createSession))
 	mux.HandleFunc("GET /v1/sessions/{sessionID}/ws",s.rateLimit(60,time.Minute,s.clientSocket))
 	mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,_ *http.Request){writeJSON(w,http.StatusOK,map[string]string{"status":"ok","service":"oxita-p2p"})})
-	mux.HandleFunc("GET /readyz",func(w http.ResponseWriter,_ *http.Request){if s.enrollmentKey==""||s.sessionKey==""||s.store==nil{writeJSON(w,http.StatusServiceUnavailable,map[string]string{"status":"not_configured_or_database_unavailable"});return};writeJSON(w,http.StatusOK,map[string]string{"status":"ready","service":"oxita-p2p","persistence":"postgresql"})})
+	mux.HandleFunc("GET /readyz",func(w http.ResponseWriter,r *http.Request){if s.enrollmentKey==""||s.sessionKey==""||s.store==nil{writeJSON(w,http.StatusServiceUnavailable,map[string]string{"status":"not_configured_or_database_unavailable"});return};ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second);defer cancel();if err:=s.store.Ping(ctx);err!=nil{writeJSON(w,http.StatusServiceUnavailable,map[string]string{"status":"database_unavailable"});return};writeJSON(w,http.StatusOK,map[string]string{"status":"ready","service":"oxita-p2p","persistence":"postgresql"})})
 	return securityHeaders(mux)
 }
 func(s *Server)enroll(w http.ResponseWriter,r *http.Request){
@@ -105,9 +124,11 @@ func(s *Server)rotateDeviceToken(w http.ResponseWriter,r *http.Request){
 	record.TokenHash=hashToken(newToken)
 	if s.store!=nil { if err:=s.store.RotateDevice(r.Context(),record); err!=nil { s.mu.Unlock(); writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"device_persistence_failed"}); return } }
 	s.devices[id]=record
-	for sessionID,session:=range s.sessions{if session.DeviceID==id{delete(s.sessions,sessionID)}}
+	invalidated:=make([]*sessionRecord,0)
+	for sessionID,session:=range s.sessions{if session.DeviceID==id{delete(s.sessions,sessionID);invalidated=append(invalidated,session)}}
 	connected:=s.online[id]; delete(s.online,id)
 	s.mu.Unlock()
+	for _,session:=range invalidated{s.terminateSession(session,"device token rotated")}
 	if connected!=nil { _ = connected.conn.Close(websocket.StatusPolicyViolation,"device token rotated; reconnect required") }
 	writeJSON(w,http.StatusOK,map[string]string{"device_token":newToken})
 }
@@ -117,8 +138,10 @@ func(s *Server)revokeDevice(w http.ResponseWriter,r *http.Request){
 	if _,ok:=s.devices[id];!ok{s.mu.Unlock();writeJSON(w,http.StatusNotFound,map[string]string{"error":"device_not_found"});return}
 	if s.store!=nil { if err:=s.store.DeleteDevice(r.Context(),id); err!=nil { s.mu.Unlock(); writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"device_persistence_failed"}); return } }
 	delete(s.devices,id);peer:=s.online[id];delete(s.online,id)
-	for sessionID,session:=range s.sessions{if session.DeviceID==id{delete(s.sessions,sessionID)}}
+	invalidated:=make([]*sessionRecord,0)
+	for sessionID,session:=range s.sessions{if session.DeviceID==id{delete(s.sessions,sessionID);invalidated=append(invalidated,session)}}
 	s.mu.Unlock()
+	for _,session:=range invalidated{s.terminateSession(session,"device revoked")}
 	if peer!=nil{_ = peer.conn.Close(websocket.StatusPolicyViolation,"device revoked")}
 	writeJSON(w,http.StatusOK,map[string]string{"status":"revoked","device_id":id})
 }
@@ -129,11 +152,11 @@ func(s *Server)deviceSocket(w http.ResponseWriter,r *http.Request){
 	conn,err:=websocket.Accept(w,r,&websocket.AcceptOptions{OriginPatterns:s.allowedOrigins});if err!=nil{return};conn.SetReadLimit(maxSignalBytes)
 	p:=&peer{conn:conn};s.mu.Lock();old:=s.online[id];s.online[id]=p;s.mu.Unlock()
 	if old!=nil{_ = old.conn.Close(websocket.StatusPolicyViolation,"device reconnected")}
-	defer func(){s.mu.Lock();if s.online[id]==p{delete(s.online,id)};s.mu.Unlock();_ = conn.Close(websocket.StatusNormalClosure,"device disconnected")}()
+	defer func(){s.handleDeviceDisconnect(id,p);_ = conn.Close(websocket.StatusNormalClosure,"device disconnected")}()
 	for{
 		_,data,err:=conn.Read(r.Context());if err!=nil{return}
 		var msg SignalMessage
-		if json.Unmarshal(data,&msg)!=nil||!validSignalType(msg.Type)||msg.SessionID==""{continue}
+		if json.Unmarshal(data,&msg)!=nil||!validDeviceSignalType(msg.Type)||msg.SessionID==""{continue}
 		s.mu.RLock();session:=s.sessions[msg.SessionID];s.mu.RUnlock()
 		if session==nil||session.DeviceID!=id||time.Now().After(session.ExpiresAt){continue}
 		session.writeClient(r.Context(),msg)
@@ -175,7 +198,7 @@ func(s *Server)clientSocket(w http.ResponseWriter,r *http.Request){
 	defer func(){session.clientMu.Lock();if session.Client==client{session.Client=nil};session.clientMu.Unlock();_ = conn.Close(websocket.StatusNormalClosure,"client disconnected")}()
 	for _,queued:=range pending { if err:=client.write(r.Context(),queued); err!=nil { _=conn.Close(websocket.StatusInternalError,"pending signaling delivery failed"); return } }
 	for{_,data,err:=conn.Read(r.Context());if err!=nil{return};var msg SignalMessage
-		if json.Unmarshal(data,&msg)!=nil||msg.SessionID!=id||!validSignalType(msg.Type){continue}
+		if json.Unmarshal(data,&msg)!=nil||msg.SessionID!=id||!validClientSignalType(msg.Type){continue}
 		s.mu.RLock();target:=s.online[session.DeviceID];s.mu.RUnlock();if target==nil{return}
 		if target.write(r.Context(),msg)!=nil{return}
 		if msg.Type=="session.close" || msg.Type=="session.failed" { s.deleteSession(id); return }
@@ -187,7 +210,11 @@ func(s *Server)iceServers()[]ICEServer{
 	if len(s.turnURLs)>0&&s.turnSecret!=""{expiry:=time.Now().Add(10*time.Minute).Unix();username:=fmt.Sprintf("%d:oxita",expiry);mac:=hmac.New(sha256.New,[]byte(s.turnSecret));_,_=mac.Write([]byte(username));result=append(result,ICEServer{URLs:s.turnURLs,Username:username,Credential:base64.StdEncoding.EncodeToString(mac.Sum(nil))})}
 	return result
 }
-func validSignalType(value string)bool{switch value{case "session.offer","session.answer","session.ice_candidate","session.connected","session.failed","session.close":return true;default:return false}}
+// Signal types are directional. A device can publish an offer and ICE; a
+// viewer can answer and publish ICE. Restricting directions prevents either
+// authenticated peer from impersonating the other side of negotiation.
+func validDeviceSignalType(value string)bool{switch value{case "session.offer","session.ice_candidate","session.connected","session.failed","session.close":return true;default:return false}}
+func validClientSignalType(value string)bool{switch value{case "session.answer","session.ice_candidate","session.close":return true;default:return false}}
 func randomToken(size int)(string,error){data:=make([]byte,size);if _,err:=rand.Read(data);err!=nil{return "",err};return base64.RawURLEncoding.EncodeToString(data),nil}
 func writeJSON(w http.ResponseWriter,status int,value any){w.Header().Set("Content-Type","application/json");w.Header().Set("Cache-Control","no-store");w.WriteHeader(status);_ = json.NewEncoder(w).Encode(value)}
 func(s *Server)rateLimit(max int,window time.Duration,next http.HandlerFunc)http.HandlerFunc{
@@ -196,6 +223,15 @@ func(s *Server)rateLimit(max int,window time.Duration,next http.HandlerFunc)http
   if parsed,_,err:=net.SplitHostPort(host);err==nil{host=parsed}
   pattern:=r.Pattern; if pattern==""{pattern=r.URL.Path}; key:=r.Method+":"+pattern+":"+host
   now:=time.Now()
+  if s.store!=nil {
+   ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second)
+   allowed,err:=s.store.AllowRate(ctx,key,max,window)
+   cancel()
+   if err!=nil { writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"rate_limit_store_unavailable"});return }
+   if !allowed { writeJSON(w,http.StatusTooManyRequests,map[string]string{"error":"rate_limit_exceeded"});return }
+   next(w,r)
+   return
+  }
   s.rateMu.Lock()
   if s.rate==nil{s.rate=map[string]rateWindow{}}
   entry:=s.rate[key]

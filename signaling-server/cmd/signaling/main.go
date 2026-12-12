@@ -20,9 +20,14 @@ func main() {
 		addr = ":8080"
 	}
 	p2pServer := p2p.NewFromEnv()
+	if err := p2pServer.ValidateConfig(); err != nil {
+		log.Fatalf("P2P configuration is invalid: %v", err)
+	}
+	var store *p2p.PostgresStore
 	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
 		storeCtx, storeCancel := context.WithTimeout(context.Background(), 15*time.Second)
-		store, err := p2p.OpenPostgresStore(storeCtx, dsn)
+		var err error
+		store, err = p2p.OpenPostgresStore(storeCtx, dsn)
 		if err != nil { log.Fatalf("PostgreSQL initialization failed: %v", err) }
 		if err = p2pServer.ConfigureStore(storeCtx, store); err != nil { log.Fatalf("PostgreSQL state load failed: %v", err) }
 		storeCancel()
@@ -33,17 +38,26 @@ func main() {
 		Handler: p2pServer.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout: 60 * time.Second,
+		MaxHeaderBytes: 1 << 20,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
+		cleanupTicker := time.NewTicker(5 * time.Minute)
+		defer cleanupTicker.Stop()
 		for {
 			select {
 			case now := <-ticker.C:
 				// Remove expired sessions even when no new sessions are being created.
 				p2pServer.DeleteExpiredSessions(now)
+			case <-cleanupTicker.C:
+				cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				if err := store.DeleteOldRateLimits(cleanupCtx, time.Now().Add(-2*time.Hour)); err != nil {
+					log.Printf("rate-limit cleanup failed: %v", err)
+				}
+				cleanupCancel()
 			case <-ctx.Done():
 				return
 			}

@@ -29,14 +29,14 @@ See [architecture](docs/architecture.md), [protocol draft](docs/protocol-v1.md),
 - [x] Optional STUN configuration and coturn REST shared-secret credential generation.
 - [x] PostgreSQL-backed device registry and session records, automatic initial schema creation, token rotation/revocation persistence, and expiry cleanup.
 - [x] Linux gateway agent foundation: reconnecting authenticated endpoint, RTSP H.264 ingest, Pion WebRTC offer/answer and ICE signaling, and container build.
-- [x] Initial security hardening: route/IP rate limits, per-device concurrent-session cap, WebSocket origin allowlist, bounded pre-client signaling queue, security headers and optional TLS 1.3 listener.
+- [x] Initial security hardening: route/IP rate limits, per-device concurrent-session cap, WebSocket origin allowlist, bounded pre-client signaling queue, direction-specific signaling message allowlists, active peer teardown on expiry/revocation/token rotation, security headers and optional TLS 1.3 listener.
 - [x] Go SDK helpers for authenticated device and VMS client signaling connections.
 - [x] Unit tests, Go race test/vet/build CI, non-root container and local coturn compose example.
 
 ## Important MVP limitations
 
-- PostgreSQL persists device records and active session authorization data; live WebSocket presence is process-local and endpoints must reconnect after a signaling restart.
-- Rate limits and live presence are process-local; no multi-instance presence/routing, distributed rate limiting, durable audit trail or tenant quota service yet.
+- PostgreSQL persists device records and active session authorization data. Live WebSocket presence and pending signaling queues are process-local; on service restart, all old sessions are invalidated so a viewer cannot resume a grant whose device-side negotiation state no longer exists. Endpoints must reconnect.
+- Live device presence and signaling queues are process-local; multi-instance presence/routing is not implemented. Route/IP rate-limit counters are shared through PostgreSQL, but there is no durable audit trail or tenant quota service yet.
 - The signaling relay does not carry video itself. The Linux gateway now has an H.264 RTSP-to-WebRTC path, but it has not yet been validated against a physical camera or remote client. The gateway currently requires H.264; H.265 transcoding and audio are not implemented.
 - coturn is a separate service and the sample compose file is for local development only.
 - Native firmware implementation is blocked on the target SoC, SDK, OS, encoder and resource budget.
@@ -59,6 +59,17 @@ go test -race ./...
 go vet ./...
 go build ./cmd/signaling
 ```
+
+## Production deployment
+
+The production Compose file runs PostgreSQL, the signaling API and coturn. To include an enrolled Linux RTSP gateway, populate the gateway values in `deploy/.env.prod.example` in a protected `.env` file and start the optional profile:
+
+```bash
+docker compose --env-file .env -f deploy/docker-compose.prod.yml up -d --build
+docker compose --profile gateway --env-file .env -f deploy/docker-compose.prod.yml up -d --build
+```
+
+The gateway uses the public HTTPS signaling URL so it validates the deployed TLS certificate. Keep its device token and RTSP credentials in a protected secret store; never commit the populated environment file. The gateway profile is optional and must be enrolled before it can connect.
 
 ## Repository boundaries
 

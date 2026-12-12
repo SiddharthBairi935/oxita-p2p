@@ -40,6 +40,21 @@ services:
     restart: unless-stopped
     networks: [private, edge]
 
+  gateway:
+    profiles: ["gateway"]
+    build:
+      context: ..
+      dockerfile: gateway/Dockerfile
+    environment:
+      # Use the public HTTPS endpoint so the gateway validates the same TLS
+      # identity as remote VMS clients.
+      OXITA_P2P_BASE_URL: ${OXITA_P2P_BASE_URL:?set OXITA_P2P_BASE_URL}
+      OXITA_P2P_DEVICE_ID: ${OXITA_P2P_DEVICE_ID:?set OXITA_P2P_DEVICE_ID}
+      OXITA_P2P_DEVICE_TOKEN: ${OXITA_P2P_DEVICE_TOKEN:?set OXITA_P2P_DEVICE_TOKEN}
+      OXITA_GATEWAY_RTSP_URL: ${OXITA_GATEWAY_RTSP_URL:?set OXITA_GATEWAY_RTSP_URL}
+    restart: unless-stopped
+    networks: [edge]
+
   turn:
     image: coturn/coturn:4.6
     command: ["-c", "/etc/coturn/turnserver.conf", "--no-cli"]

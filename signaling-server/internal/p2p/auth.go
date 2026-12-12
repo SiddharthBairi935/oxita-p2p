@@ -26,8 +26,8 @@ func parseSessionGrant(raw,key string) (*SessionGrantClaims,error) {
 	token,err:=jwt.ParseWithClaims(raw,claims,func(token *jwt.Token)(any,error){
 		if token.Method!=jwt.SigningMethodHS256 { return nil,ErrUnauthorized }
 		return []byte(key),nil
-	},jwt.WithIssuer("oxita-vms"),jwt.WithAudience("oxita-p2p"),jwt.WithExpirationRequired(),jwt.WithLeeway(15*time.Second))
-	if err!=nil || token==nil || !token.Valid || claims.Subject=="" || claims.TenantID=="" || claims.DeviceID=="" { return nil,ErrUnauthorized }
+	},jwt.WithIssuer("oxita-vms"),jwt.WithAudience("oxita-p2p"),jwt.WithExpirationRequired(),jwt.WithIssuedAt(),jwt.WithLeeway(15*time.Second))
+	if err!=nil || token==nil || !token.Valid || claims.Subject=="" || claims.TenantID=="" || claims.DeviceID=="" || claims.IssuedAt==nil { return nil,ErrUnauthorized }
 	return claims,nil
 }
 func hasScope(scopes []string,required string) bool {
