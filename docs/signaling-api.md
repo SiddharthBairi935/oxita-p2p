@@ -10,6 +10,8 @@ Required:
 - `OXITA_P2P_SESSION_SIGNING_KEY`: separate high-entropy HS256 key shared with the VMS authorization service.
 
 Optional:
+- `OXITA_P2P_TENANT_MAX_DEVICES`: per-tenant device cap (default `1000`).
+- `OXITA_P2P_TENANT_MAX_SESSIONS`: per-tenant active-session cap (default `100`).
 - `OXITA_P2P_STUN_URLS`: comma-separated STUN URLs.
 - `OXITA_P2P_TURN_URLS`: comma-separated TURN URLs.
 - `OXITA_P2P_TURN_SHARED_SECRET`: coturn REST shared secret. Required before TURN credentials are returned.
@@ -107,10 +109,16 @@ When configured, the service returns STUN URLs and time-limited coturn REST cred
 
 No ICE servers are returned when none are configured. Never expose a permanent TURN password to clients.
 
-## 9. Known MVP limitations
+## 9. Audit events and tenant quotas
+
+The service creates `p2p_audit_events` and records enrollment, token rotation, revocation and session creation events without storing bearer tokens, SDP, ICE candidates, RTSP URLs or camera credentials. Audit persistence failures are logged and do not currently roll back the corresponding operation; this is operational visibility, not yet a tamper-evident compliance audit guarantee. Apply retention, export, alerting and restricted read access before production.
+
+Device enrollment and active-session creation are serialized per tenant in PostgreSQL and enforce the configured caps. Exceeding a cap returns HTTP 429 with a typed quota error. These are service-level caps; customer-specific quota administration and usage APIs remain to be implemented.
+
+## 10. Known MVP limitations
 
 - PostgreSQL persists device records, token hashes and session records; online WebSocket presence remains in-memory and requires device reconnect after service restart.
-- No multi-instance presence/routing, distributed session coordination, durable audit log or database-backed rate limiting.
+- No multi-instance presence/routing or distributed session coordination. Audit events are persisted but best-effort; quota administration and audit export are not implemented.
 - Expired sessions are removed by the service and by periodic PostgreSQL cleanup; multi-instance workers are not coordinated.
 - Token rotation/revocation is persisted, but no customer-facing device management API or operator audit workflow exists yet.
 - No native WebRTC media implementation in firmware, gateway, desktop or mobile.
@@ -119,7 +127,7 @@ No ICE servers are returned when none are configured. Never expose a permanent T
 - WebSocket browser-origin policy and browser authentication need an explicit deployment review.
 
 
-## 10. Production deployment security
+## 11. Production deployment security
 
 The service now includes per-IP route rate limits, a maximum of four concurrent sessions per device, a bounded pre-client signaling queue, configurable WebSocket origin patterns, security headers and an optional TLS 1.3 listener.
 
