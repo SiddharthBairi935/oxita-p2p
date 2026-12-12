@@ -42,9 +42,15 @@ CREATE TABLE IF NOT EXISTS p2p_sessions (
  client_hash TEXT NOT NULL,
  expires_at TIMESTAMPTZ NOT NULL,
  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
- owner_instance_id TEXT NOT NULL DEFAULT ''
+ owner_instance_id TEXT NOT NULL DEFAULT '',
+ client_instance_id TEXT NOT NULL DEFAULT '',
+ client_connection_id TEXT NOT NULL DEFAULT '',
+ client_lease_until TIMESTAMPTZ
 );
 ALTER TABLE p2p_sessions ADD COLUMN IF NOT EXISTS owner_instance_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE p2p_sessions ADD COLUMN IF NOT EXISTS client_instance_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE p2p_sessions ADD COLUMN IF NOT EXISTS client_connection_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE p2p_sessions ADD COLUMN IF NOT EXISTS client_lease_until TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS p2p_sessions_expiry_idx ON p2p_sessions(expires_at);
 CREATE TABLE IF NOT EXISTS p2p_rate_limits (
  rate_key TEXT PRIMARY KEY,
