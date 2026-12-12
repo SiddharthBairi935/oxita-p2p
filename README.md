@@ -60,6 +60,17 @@ go vet ./...
 go build ./cmd/signaling
 ```
 
+## Production deployment
+
+The production Compose file runs PostgreSQL, the signaling API and coturn. To include an enrolled Linux RTSP gateway, populate the gateway values in `deploy/.env.prod.example` in a protected `.env` file and start the optional profile:
+
+```bash
+docker compose --env-file .env -f deploy/docker-compose.prod.yml up -d --build
+docker compose --profile gateway --env-file .env -f deploy/docker-compose.prod.yml up -d --build
+```
+
+The gateway uses the public HTTPS signaling URL so it validates the deployed TLS certificate. Keep its device token and RTSP credentials in a protected secret store; never commit the populated environment file. The gateway profile is optional and must be enrolled before it can connect.
+
 ## Repository boundaries
 
 - **oxita-p2p:** common protocol, signaling, ICE/TURN integration and gateway/P2P SDK contracts.
