@@ -63,7 +63,7 @@ type Server struct{
 }
 func NewFromEnv()*Server{
 	instanceID:=strings.TrimSpace(os.Getenv("OXITA_P2P_INSTANCE_ID")); if instanceID=="" { instanceID,_=randomToken(12) }
-	return &Server{enrollmentKey:os.Getenv("OXITA_P2P_ENROLLMENT_KEY"),sessionKey:os.Getenv("OXITA_P2P_SESSION_SIGNING_KEY"),stunURLs:splitCSV(os.Getenv("OXITA_P2P_STUN_URLS")),turnURLs:splitCSV(os.Getenv("OXITA_P2P_TURN_URLS")),turnSecret:os.Getenv("OXITA_P2P_TURN_SHARED_SECRET"),allowedOrigins:splitCSV(os.Getenv("OXITA_P2P_ALLOWED_ORIGINS")),rate:map[string]rateWindow{},tenantMaxDevices:envPositiveInt("OXITA_P2P_TENANT_MAX_DEVICES",1000),tenantMaxSessions:envPositiveInt("OXITA_P2P_TENANT_MAX_SESSIONS",100),instanceID:instanceID,devices:map[string]deviceRecord{},online:map[string]*peer{},sessions:map[string]*sessionRecord{}}
+	return &Server{enrollmentKey:os.Getenv("OXITA_P2P_ENROLLMENT_KEY"),sessionKey:os.Getenv("OXITA_P2P_SESSION_SIGNING_KEY"),stunURLs:splitCSV(os.Getenv("OXITA_P2P_STUN_URLS")),turnURLs:splitCSV(os.Getenv("OXITA_P2P_TURN_URLS")),turnSecret:os.Getenv("OXITA_P2P_TURN_SHARED_SECRET"),allowedOrigins:splitCSV(os.Getenv("OXITA_P2P_ALLOWED_ORIGINS")),rate:map[string]rateWindow{},tenantMaxDevices:EnvPositiveInt("OXITA_P2P_TENANT_MAX_DEVICES",1000),tenantMaxSessions:EnvPositiveInt("OXITA_P2P_TENANT_MAX_SESSIONS",100),instanceID:instanceID,devices:map[string]deviceRecord{},online:map[string]*peer{},sessions:map[string]*sessionRecord{}}
 }
 func (s *Server) ValidateConfig() error {
 	if len(s.enrollmentKey) < 32 {
@@ -95,7 +95,7 @@ func (s *Server) ConfigureStore(ctx context.Context, store *PostgresStore) error
  return nil
 }
 type rateWindow struct { started time.Time; count int }
-func envPositiveInt(key string, fallback int) int { value:=strings.TrimSpace(os.Getenv(key)); if value=="" { return fallback }; parsed,err:=strconv.Atoi(value); if err!=nil || parsed<1 { return fallback }; return parsed }
+func EnvPositiveInt(key string, fallback int) int { value:=strings.TrimSpace(os.Getenv(key)); if value=="" { return fallback }; parsed,err:=strconv.Atoi(value); if err!=nil || parsed<1 { return fallback }; return parsed }
 func splitCSV(value string)[]string{var out []string;for _,item:=range strings.Split(value,","){if item=strings.TrimSpace(item);item!=""{out=append(out,item)}};return out}
 func(s *Server)Handler()http.Handler{
 	mux:=http.NewServeMux()
