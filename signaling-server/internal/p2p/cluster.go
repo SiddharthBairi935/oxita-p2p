@@ -62,12 +62,12 @@ func (p *PostgresStore) GetSessionRoute(ctx context.Context, sessionID string) (
  err:=p.pool.QueryRow(ctx,`SELECT tenant_id,device_id,owner_instance_id,COALESCE(client_instance_id,''),expires_at FROM p2p_sessions WHERE session_id=$1 AND expires_at>NOW()`,sessionID).Scan(&route.TenantID,&route.DeviceID,&route.OwnerInstanceID,&route.ClientInstanceID,&route.ExpiresAt)
  return route,err
 }
-type DeviceSessionRoute struct { SessionID string; OwnerInstanceID string }
+type DeviceSessionRoute struct { SessionID string; OwnerInstanceID string; ClientInstanceID string }
 func (p *PostgresStore) SessionsForDevice(ctx context.Context,deviceID string)([]DeviceSessionRoute,error){
- rows,err:=p.pool.Query(ctx,`SELECT session_id,owner_instance_id FROM p2p_sessions WHERE device_id=$1 AND expires_at>NOW()`,deviceID)
+ rows,err:=p.pool.Query(ctx,`SELECT session_id,owner_instance_id,COALESCE(client_instance_id,'') FROM p2p_sessions WHERE device_id=$1 AND expires_at>NOW()`,deviceID)
  if err!=nil{return nil,err}; defer rows.Close()
  result:=make([]DeviceSessionRoute,0)
- for rows.Next(){var item DeviceSessionRoute;if err=rows.Scan(&item.SessionID,&item.OwnerInstanceID);err!=nil{return nil,err};result=append(result,item)}
+ for rows.Next(){var item DeviceSessionRoute;if err=rows.Scan(&item.SessionID,&item.OwnerInstanceID,&item.ClientInstanceID);err!=nil{return nil,err};result=append(result,item)}
  return result,rows.Err()
 }
 func (p *PostgresStore) EnqueueSignal(ctx context.Context,targetInstance,targetKind,targetID,sessionID string,message SignalMessage) error {
@@ -119,10 +119,11 @@ func(p *PostgresStore) GetSessionForClient(ctx context.Context,id,clientHash str
  s,err:=p.GetSession(ctx,id);if err!=nil{return nil,err};if !secureEqual(s.ClientHash,clientHash){return nil,ErrSessionUnauthorized};return s,nil
 }
 func(p *PostgresStore) AttachSessionClient(ctx context.Context,id,instanceID,connectionID string,lease time.Duration)(bool,error){
- tag,err:=p.pool.Exec(ctx,`UPDATE p2p_sessions SET client_instance_id=$2,client_connection_id=$3,client_lease_until=NOW()+($4 * INTERVAL '1 microsecond') WHERE session_id=$1 AND expires_at>NOW() AND (client_lease_until IS NULL OR client_lease_until<NOW() OR client_connection_id=$3)`,id,instanceID,connectionID,lease.Microseconds())
+ tx,err:=p.pool.Begin(ctx);if err!=nil{return false,err};defer tx.Rollback(ctx)
+ tag,err:=tx.Exec(ctx,`UPDATE p2p_sessions SET client_instance_id=$2,client_connection_id=$3,client_lease_until=NOW()+($4 * INTERVAL '1 microsecond') WHERE session_id=$1 AND expires_at>NOW() AND (client_lease_until IS NULL OR client_lease_until<NOW() OR client_connection_id=$3)`,id,instanceID,connectionID,lease.Microseconds())
  if err!=nil{return false,err};if tag.RowsAffected()!=1{return false,nil}
- _,err=p.pool.Exec(ctx,`UPDATE p2p_signal_queue SET target_instance_id=$2 WHERE session_id=$1 AND target_kind='client' AND expires_at>NOW()`,id,instanceID)
- return err==nil,err
+ if _,err=tx.Exec(ctx,`UPDATE p2p_signal_queue SET target_instance_id=$2 WHERE session_id=$1 AND target_kind='client' AND expires_at>NOW()`,id,instanceID);err!=nil{return false,err}
+ if err=tx.Commit(ctx);err!=nil{return false,err};return true,nil
 }
 func(p *PostgresStore) RefreshSessionClient(ctx context.Context,id,instanceID,connectionID string,lease time.Duration)(bool,error){
  tag,err:=p.pool.Exec(ctx,`UPDATE p2p_sessions SET client_lease_until=NOW()+($4 * INTERVAL '1 microsecond') WHERE session_id=$1 AND client_instance_id=$2 AND client_connection_id=$3`,id,instanceID,connectionID,lease.Microseconds())
