@@ -364,3 +364,12 @@ func(p *PostgresStore) VerifyAuditChain(ctx context.Context,tenantID string)(Aud
  return result,rows.Err()
 }
 func equalBytes(a,b []byte)bool{if len(a)!=len(b){return false};var diff byte;for i:=range a{diff|=a[i]^b[i]};return diff==0}
+
+type ClusterStats struct { OnlineDevices int64; ActiveSessions int64; PendingSignals int64 }
+func(p *PostgresStore) ClusterStats(ctx context.Context)(ClusterStats,error){
+ var result ClusterStats
+ err:=p.pool.QueryRow(ctx,`SELECT COUNT(*) FROM p2p_device_presence WHERE lease_until>NOW()`).Scan(&result.OnlineDevices);if err!=nil{return result,err}
+ err=p.pool.QueryRow(ctx,`SELECT COUNT(*) FROM p2p_sessions WHERE expires_at>NOW()`).Scan(&result.ActiveSessions);if err!=nil{return result,err}
+ err=p.pool.QueryRow(ctx,`SELECT COUNT(*) FROM p2p_signal_queue WHERE expires_at>NOW()`).Scan(&result.PendingSignals)
+ return result,err
+}
