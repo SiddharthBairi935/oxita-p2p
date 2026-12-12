@@ -46,6 +46,19 @@ CREATE TABLE IF NOT EXISTS p2p_rate_limits (
  request_count INTEGER NOT NULL CHECK (request_count > 0)
 );
 CREATE INDEX IF NOT EXISTS p2p_rate_limits_window_idx ON p2p_rate_limits(window_started_at);
+CREATE TABLE IF NOT EXISTS p2p_audit_events (
+ event_id BIGSERIAL PRIMARY KEY,
+ action TEXT NOT NULL,
+ actor_kind TEXT NOT NULL,
+ actor_id TEXT NOT NULL DEFAULT '',
+ tenant_id TEXT NOT NULL DEFAULT '',
+ device_id TEXT NOT NULL DEFAULT '',
+ session_id TEXT NOT NULL DEFAULT '',
+ metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+ occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS p2p_audit_tenant_time_idx ON p2p_audit_events(tenant_id, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS p2p_audit_device_time_idx ON p2p_audit_events(device_id, occurred_at DESC);
 `)
  return err
 }
@@ -71,11 +84,23 @@ func (p *PostgresStore) Load(ctx context.Context) ([]deviceRecord, []*sessionRec
  sessionsRows.Close(); if err=sessionsRows.Err(); err != nil { return nil,nil,err }
  return devices,sessions,nil
 }
-func (p *PostgresStore) SaveDevice(ctx context.Context, d deviceRecord) error {
- _,err:=p.pool.Exec(ctx,`INSERT INTO p2p_devices(device_id,tenant_id,display_name,endpoint_type,created_at,token_hash,revoked_at)
+func (p *PostgresStore) SaveDevice(ctx context.Context, d deviceRecord, tenantLimit int) error {
+ tx, err := p.pool.Begin(ctx)
+ if err != nil { return err }
+ defer tx.Rollback(ctx)
+ if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, d.Device.TenantID); err != nil { return err }
+ var exists bool
+ if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM p2p_devices WHERE device_id=$1 AND revoked_at IS NULL)`, d.Device.ID).Scan(&exists); err != nil { return err }
+ if !exists && tenantLimit > 0 {
+  var count int
+  if err = tx.QueryRow(ctx, `SELECT COUNT(*) FROM p2p_devices WHERE tenant_id=$1 AND revoked_at IS NULL`, d.Device.TenantID).Scan(&count); err != nil { return err }
+  if count >= tenantLimit { return ErrTenantQuotaExceeded }
+ }
+ _, err = tx.Exec(ctx, `INSERT INTO p2p_devices(device_id,tenant_id,display_name,endpoint_type,created_at,token_hash,revoked_at)
  VALUES($1,$2,$3,$4,$5,$6,NULL) ON CONFLICT(device_id) DO UPDATE SET tenant_id=EXCLUDED.tenant_id,display_name=EXCLUDED.display_name,endpoint_type=EXCLUDED.endpoint_type,token_hash=EXCLUDED.token_hash,revoked_at=NULL`,
  d.Device.ID,d.Device.TenantID,d.Device.DisplayName,string(d.Device.EndpointType),d.Device.CreatedAt,d.TokenHash)
- return err
+ if err != nil { return err }
+ return tx.Commit(ctx)
 }
 func (p *PostgresStore) DeleteDeviceSessions(ctx context.Context,id string) error {
  _,err:=p.pool.Exec(ctx,`DELETE FROM p2p_sessions WHERE device_id=$1`,id); return err
@@ -83,11 +108,23 @@ func (p *PostgresStore) DeleteDeviceSessions(ctx context.Context,id string) erro
 func (p *PostgresStore) DeleteDevice(ctx context.Context,id string) error {
  _,err:=p.pool.Exec(ctx,`DELETE FROM p2p_devices WHERE device_id=$1`,id); return err
 }
-func (p *PostgresStore) SaveSession(ctx context.Context,s *sessionRecord) error {
- _,err:=p.pool.Exec(ctx,`INSERT INTO p2p_sessions(session_id,tenant_id,device_id,client_hash,expires_at)
+func (p *PostgresStore) SaveSession(ctx context.Context,s *sessionRecord, tenantLimit int) error {
+ tx, err := p.pool.Begin(ctx)
+ if err != nil { return err }
+ defer tx.Rollback(ctx)
+ if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, s.TenantID); err != nil { return err }
+ var exists bool
+ if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM p2p_sessions WHERE session_id=$1)`, s.ID).Scan(&exists); err != nil { return err }
+ if !exists && tenantLimit > 0 {
+  var count int
+  if err = tx.QueryRow(ctx, `SELECT COUNT(*) FROM p2p_sessions WHERE tenant_id=$1 AND expires_at > NOW()`, s.TenantID).Scan(&count); err != nil { return err }
+  if count >= tenantLimit { return ErrTenantQuotaExceeded }
+ }
+ _, err = tx.Exec(ctx, `INSERT INTO p2p_sessions(session_id,tenant_id,device_id,client_hash,expires_at)
  VALUES($1,$2,$3,$4,$5) ON CONFLICT(session_id) DO UPDATE SET client_hash=EXCLUDED.client_hash,expires_at=EXCLUDED.expires_at`,
  s.ID,s.TenantID,s.DeviceID,s.ClientHash,s.ExpiresAt)
- return err
+ if err != nil { return err }
+ return tx.Commit(ctx)
 }
 func (p *PostgresStore) DeleteSession(ctx context.Context,id string) error {
  _,err:=p.pool.Exec(ctx,`DELETE FROM p2p_sessions WHERE session_id=$1`,id); return err
@@ -96,6 +133,7 @@ func (p *PostgresStore) DeleteExpiredSessions(ctx context.Context,now time.Time)
  _,err:=p.pool.Exec(ctx,`DELETE FROM p2p_sessions WHERE expires_at <= $1`,now); return err
 }
 var ErrStoreNotConfigured = errors.New("persistent store is not configured")
+var ErrTenantQuotaExceeded = errors.New("tenant quota exceeded")
 
 func (p *PostgresStore) RotateDevice(ctx context.Context, d deviceRecord) error {
  tx,err:=p.pool.Begin(ctx); if err!=nil{return err}; defer tx.Rollback(ctx)
@@ -140,3 +178,15 @@ func (p *PostgresStore) Ping(ctx context.Context) error {
   _, err := p.pool.Exec(ctx, `DELETE FROM p2p_rate_limits WHERE window_started_at < $1`, olderThan)
   return err
  }
+
+ 
+// WriteAudit persists security- and lifecycle-relevant events. Callers must never
+// include bearer tokens, SDP, ICE candidates, RTSP URLs, or camera credentials.
+func (p *PostgresStore) WriteAudit(ctx context.Context, event AuditEvent) error {
+ metadata := event.Metadata
+ if len(metadata) == 0 { metadata = []byte(`{}`) }
+ _, err := p.pool.Exec(ctx, `INSERT INTO p2p_audit_events(action,actor_kind,actor_id,tenant_id,device_id,session_id,metadata,occurred_at)
+ VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,COALESCE($8,NOW()))`,
+ event.Action,event.ActorKind,event.ActorID,event.TenantID,event.DeviceID,event.SessionID,string(metadata),event.OccurredAt)
+ return err
+}
