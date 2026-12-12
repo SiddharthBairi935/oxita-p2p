@@ -157,10 +157,27 @@ func (p *PostgresStore) SaveDevice(ctx context.Context, d deviceRecord, tenantLi
 func (p *PostgresStore) DeleteDeviceSessions(ctx context.Context,id string) error {
  _,err:=p.pool.Exec(ctx,`DELETE FROM p2p_sessions WHERE device_id=$1`,id); return err
 }
+
+func queueSessionTerminationTx(ctx context.Context,tx pgx.Tx,sessionID,deviceID,ownerInstance,clientInstance string)error{
+ msg:=SignalMessage{Type:"session.close",SessionID:sessionID,Payload:map[string]string{"reason":"session terminated"}}
+ var deviceInstance string
+ err:=tx.QueryRow(ctx,`SELECT instance_id FROM p2p_device_presence WHERE device_id=$1 AND lease_until>NOW()`,deviceID).Scan(&deviceInstance)
+ if err!=nil && err!=pgx.ErrNoRows{return err}
+ if deviceInstance!="" { if err=enqueueSignalTx(ctx,tx,deviceInstance,"device",deviceID,sessionID,msg);err!=nil{return err} }
+ targetClient:=clientInstance;if targetClient==""{targetClient=ownerInstance}
+ if targetClient!="" { if err=enqueueSignalTx(ctx,tx,targetClient,"client",sessionID,sessionID,msg);err!=nil{return err} }
+ return nil
+}
+
 func (p *PostgresStore) DeleteDevice(ctx context.Context,id string) error {
  tx,err:=p.pool.Begin(ctx);if err!=nil{return err};defer tx.Rollback(ctx)
  var tenantID string
  _=tx.QueryRow(ctx,`SELECT tenant_id FROM p2p_devices WHERE device_id=$1`,id).Scan(&tenantID)
+ rows,err:=tx.Query(ctx,`SELECT session_id,owner_instance_id,CASE WHEN client_lease_until>NOW() THEN client_instance_id ELSE '' END FROM p2p_sessions WHERE device_id=$1 FOR UPDATE`,id);if err!=nil{return err}
+ type closing struct{id,owner,client string};items:=make([]closing,0)
+ for rows.Next(){var item closing;if err=rows.Scan(&item.id,&item.owner,&item.client);err!=nil{rows.Close();return err};items=append(items,item)}
+ rows.Close();if err=rows.Err();err!=nil{return err}
+ for _,item:=range items{if err=queueSessionTerminationTx(ctx,tx,item.id,id,item.owner,item.client);err!=nil{return err};if err=appendAuditTx(ctx,tx,AuditEvent{Action:"session.closed",ActorKind:"provisioner",TenantID:tenantID,DeviceID:id,SessionID:item.id});err!=nil{return err}}
  if _,err=tx.Exec(ctx,`DELETE FROM p2p_devices WHERE device_id=$1`,id);err!=nil{return err}
  if tenantID!="" { if err=appendAuditTx(ctx,tx,AuditEvent{Action:"device.revoked",ActorKind:"provisioner",TenantID:tenantID,DeviceID:id});err!=nil{return err} }
  return tx.Commit(ctx)
@@ -195,24 +212,31 @@ func (p *PostgresStore) DeleteSession(ctx context.Context,id string) error {
  if scanErr==nil { if err=appendAuditTx(ctx,tx,AuditEvent{Action:"session.closed",ActorKind:"system",TenantID:tenantID,DeviceID:deviceID,SessionID:id});err!=nil{return err} }
  return tx.Commit(ctx)
 }
-func (p *PostgresStore) DeleteExpiredSessions(ctx context.Context,now time.Time) error {
+func (p *PostgresStore) DeleteExpiredSessions(ctx context.Context,now time.Time)error{
  tx,err:=p.pool.Begin(ctx);if err!=nil{return err};defer tx.Rollback(ctx)
- rows,err:=tx.Query(ctx,`SELECT session_id,tenant_id,device_id FROM p2p_sessions WHERE expires_at<=$1`,now);if err!=nil{return err}
- type expired struct{id,tenant,device string};items:=make([]expired,0)
- for rows.Next(){var item expired;if err=rows.Scan(&item.id,&item.tenant,&item.device);err!=nil{rows.Close();return err};items=append(items,item)}
+ rows,err:=tx.Query(ctx,`SELECT session_id,tenant_id,device_id,owner_instance_id,CASE WHEN client_lease_until>NOW() THEN client_instance_id ELSE '' END FROM p2p_sessions WHERE expires_at<=$1 FOR UPDATE SKIP LOCKED`,now);if err!=nil{return err}
+ type expired struct{id,tenant,device,owner,client string};items:=make([]expired,0)
+ for rows.Next(){var item expired;if err=rows.Scan(&item.id,&item.tenant,&item.device,&item.owner,&item.client);err!=nil{rows.Close();return err};items=append(items,item)}
  rows.Close();if err=rows.Err();err!=nil{return err}
- for _,item:=range items { if err=appendAuditTx(ctx,tx,AuditEvent{Action:"session.expired",ActorKind:"system",TenantID:item.tenant,DeviceID:item.device,SessionID:item.id,OccurredAt:now});err!=nil{return err} }
+ for _,item:=range items {
+  if err=queueSessionTerminationTx(ctx,tx,item.id,item.device,item.owner,item.client);err!=nil{return err}
+  if err=appendAuditTx(ctx,tx,AuditEvent{Action:"session.expired",ActorKind:"system",TenantID:item.tenant,DeviceID:item.device,SessionID:item.id,OccurredAt:now});err!=nil{return err}
+ }
  if _,err=tx.Exec(ctx,`DELETE FROM p2p_sessions WHERE expires_at<=$1`,now);err!=nil{return err}
  return tx.Commit(ctx)
 }
 var ErrStoreNotConfigured = errors.New("persistent store is not configured")
 var ErrTenantQuotaExceeded = errors.New("tenant quota exceeded")
 
-func (p *PostgresStore) RotateDevice(ctx context.Context, d deviceRecord) error {
- tx,err:=p.pool.Begin(ctx); if err!=nil{return err}; defer tx.Rollback(ctx)
- _,err=tx.Exec(ctx,`UPDATE p2p_devices SET token_hash=$2 WHERE device_id=$1 AND revoked_at IS NULL`,d.Device.ID,d.TokenHash)
- if err!=nil{return err}
- _,err=tx.Exec(ctx,`DELETE FROM p2p_sessions WHERE device_id=$1`,d.Device.ID); if err!=nil{return err}
+func (p *PostgresStore) RotateDevice(ctx context.Context,d deviceRecord)error{
+ tx,err:=p.pool.Begin(ctx);if err!=nil{return err};defer tx.Rollback(ctx)
+ rows,err:=tx.Query(ctx,`SELECT session_id,owner_instance_id,CASE WHEN client_lease_until>NOW() THEN client_instance_id ELSE '' END FROM p2p_sessions WHERE device_id=$1 FOR UPDATE`,d.Device.ID);if err!=nil{return err}
+ type closing struct{id,owner,client string};items:=make([]closing,0)
+ for rows.Next(){var item closing;if err=rows.Scan(&item.id,&item.owner,&item.client);err!=nil{rows.Close();return err};items=append(items,item)}
+ rows.Close();if err=rows.Err();err!=nil{return err}
+ for _,item:=range items{if err=queueSessionTerminationTx(ctx,tx,item.id,d.Device.ID,item.owner,item.client);err!=nil{return err};if err=appendAuditTx(ctx,tx,AuditEvent{Action:"session.closed",ActorKind:"device",TenantID:d.Device.TenantID,DeviceID:d.Device.ID,SessionID:item.id});err!=nil{return err}}
+ if _,err=tx.Exec(ctx,`UPDATE p2p_devices SET token_hash=$2 WHERE device_id=$1 AND revoked_at IS NULL`,d.Device.ID,d.TokenHash);err!=nil{return err}
+ if _,err=tx.Exec(ctx,`DELETE FROM p2p_sessions WHERE device_id=$1`,d.Device.ID);err!=nil{return err}
  if err=appendAuditTx(ctx,tx,AuditEvent{Action:"device.token_rotated",ActorKind:"device",TenantID:d.Device.TenantID,DeviceID:d.Device.ID});err!=nil{return err}
  return tx.Commit(ctx)
 }
