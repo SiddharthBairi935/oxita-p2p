@@ -103,6 +103,8 @@ func(s *Server)Handler()http.Handler{
 	mux.HandleFunc("GET /v1/devices/{deviceID}/ws",s.rateLimit(30,time.Minute,s.deviceSocket))
 	mux.HandleFunc("POST /v1/devices/{deviceID}/rotate-token",s.rateLimit(5,time.Minute,s.rotateDeviceToken))
 	mux.HandleFunc("DELETE /v1/devices/{deviceID}",s.rateLimit(10,time.Minute,s.revokeDevice))
+	mux.HandleFunc("PUT /v1/tenants/{tenantID}/quota",s.setTenantQuota)
+	mux.HandleFunc("GET /v1/tenants/{tenantID}/usage",s.getTenantUsage)
 	mux.HandleFunc("POST /v1/sessions",s.rateLimit(60,time.Minute,s.createSession))
 	mux.HandleFunc("GET /v1/sessions/{sessionID}/ws",s.rateLimit(60,time.Minute,s.clientSocket))
 	mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,_ *http.Request){writeJSON(w,http.StatusOK,map[string]string{"status":"ok","service":"oxita-p2p"})})
