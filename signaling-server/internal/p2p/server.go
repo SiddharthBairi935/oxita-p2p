@@ -88,7 +88,7 @@ func (s *Server) ConfigureStore(ctx context.Context, store *PostgresStore) error
  // Live peer connections and pending signaling queues are process-local. Never
  // resurrect authorization sessions after a restart without their peer state.
  devices,_,err:=store.Load(ctx); if err!=nil { return err }
- if err=store.DeleteAllSessions(ctx); err!=nil { return fmt.Errorf("invalidate sessions from previous process: %w",err) }
+
  s.mu.Lock()
  for _,d:=range devices { s.devices[d.Device.ID]=d }
  s.store=store
@@ -202,7 +202,7 @@ func(s *Server)createSession(w http.ResponseWriter,r *http.Request){
  id,err:=randomToken(18);if err!=nil{s.mu.Unlock();writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"id_generation_failed"});return}
  clientToken,err:=randomToken(32);if err!=nil{s.mu.Unlock();writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"token_generation_failed"});return}
  expires:=time.Now().Add(sessionTTL)
- session:=&sessionRecord{ID:id,TenantID:claims.TenantID,DeviceID:claims.DeviceID,ClientHash:hashToken(clientToken),ExpiresAt:expires}
+ session:=&sessionRecord{ID:id,TenantID:claims.TenantID,DeviceID:claims.DeviceID,ClientHash:hashToken(clientToken),ExpiresAt:expires,OwnerInstanceID:s.instanceID}
  if s.store!=nil { if err:=s.store.SaveSession(r.Context(),session,s.tenantMaxSessions,s.instanceID);err!=nil{s.mu.Unlock();if errors.Is(err,ErrTenantQuotaExceeded){writeJSON(w,http.StatusTooManyRequests,map[string]string{"error":"tenant_session_quota_exceeded"});return};writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"session_persistence_failed"});return} }
  s.sessions[id]=session
  s.mu.Unlock()
