@@ -65,21 +65,15 @@ func (a *Agent) readLoop(ctx context.Context,conn *websocket.Conn) error {
   var msg client.SignalMessage
   if err=json.Unmarshal(data,&msg); err!=nil || msg.SessionID=="" { continue }
   if msg.Type=="session.request" {
-   a.sessionsMu.Lock()
-   if _,exists:=a.sessions[msg.SessionID]; !exists {
-    sourceID:=decodeSourceID(msg.Payload)
-    sourceCount:=0; for _,active:=range a.sessions { if active.sourceID==sourceID { sourceCount++ } }
-    if len(a.sessions)>=a.maxConcurrentSessions || sourceCount>=a.maxConcurrentPerSource {
-     a.sessionsMu.Unlock()
-     sendCtx,cancel:=context.WithTimeout(ctx,2*time.Second)
-     _=a.send(sendCtx,conn,client.SignalMessage{Type:"session.failed",SessionID:msg.SessionID,Payload:map[string]string{"reason":"gateway_capacity_reached"}})
-     cancel()
-     continue
-    }
-    state:=&sessionInbox{messages:make(chan client.SignalMessage,32),done:make(chan struct{}),sourceID:sourceID}; a.sessions[msg.SessionID]=state
-    go a.serveSession(ctx,conn,msg,state)
+   sourceID:=decodeSourceID(msg.Payload)
+   state,created,allowed:=a.reserveSession(msg.SessionID,sourceID)
+   if !allowed {
+    sendCtx,cancel:=context.WithTimeout(ctx,2*time.Second)
+    _=a.send(sendCtx,conn,client.SignalMessage{Type:"session.failed",SessionID:msg.SessionID,Payload:map[string]string{"reason":"gateway_capacity_reached"}})
+    cancel()
+    continue
    }
-   a.sessionsMu.Unlock()
+   if created { go a.serveSession(ctx,conn,msg,state) }
    continue
   }
   a.sessionsMu.Lock(); state:=a.sessions[msg.SessionID]; a.sessionsMu.Unlock()
@@ -156,3 +150,13 @@ func marshal(value any) []byte { data,err:=json.Marshal(value); if err!=nil{retu
 func sleep(ctx context.Context,d time.Duration)bool { timer:=time.NewTimer(d); defer timer.Stop(); select{case <-ctx.Done():return false;case <-timer.C:return true} }
 func minDuration(a,b time.Duration)time.Duration { if a<b{return a};return b }
 func safeError(err error)error { if err==nil{return errors.New("connection closed")}; return fmt.Errorf("%T",err) }
+
+func(a *Agent) reserveSession(sessionID,sourceID string)(*sessionInbox,bool,bool){
+ a.sessionsMu.Lock();defer a.sessionsMu.Unlock()
+ if existing,ok:=a.sessions[sessionID];ok{return existing,false,true}
+ sourceCount:=0;for _,active:=range a.sessions{if active.sourceID==sourceID{sourceCount++}}
+ if len(a.sessions)>=a.maxConcurrentSessions || sourceCount>=a.maxConcurrentPerSource{return nil,false,false}
+ state:=&sessionInbox{messages:make(chan client.SignalMessage,32),done:make(chan struct{}),sourceID:sourceID}
+ a.sessions[sessionID]=state
+ return state,true,true
+}
