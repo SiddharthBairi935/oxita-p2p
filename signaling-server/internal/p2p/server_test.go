@@ -118,3 +118,21 @@ func TestReadyzFailsWhenStoreIsNotConfigured(t *testing.T) {
 		t.Fatalf("readyz status=%d, want %d", rec.Code, http.StatusServiceUnavailable)
 	}
 }
+
+func TestValidateConfigRequiresStrongSecrets(t *testing.T) {
+	s := testServer()
+	if err := s.ValidateConfig(); err == nil { t.Fatal("weak secrets were accepted") }
+	s.enrollmentKey = "0123456789abcdef0123456789abcdef"
+	s.sessionKey = "abcdef0123456789abcdef0123456789"
+	if err := s.ValidateConfig(); err != nil { t.Fatalf("valid secrets rejected: %v", err) }
+}
+
+func TestValidateConfigRequiresTurnSecretWhenTurnIsEnabled(t *testing.T) {
+	s := testServer()
+	s.enrollmentKey = "0123456789abcdef0123456789abcdef"
+	s.sessionKey = "abcdef0123456789abcdef0123456789"
+	s.turnURLs = []string{"turn:turn.example.com:3478"}
+	if err := s.ValidateConfig(); err == nil { t.Fatal("TURN without shared secret was accepted") }
+	s.turnSecret = "fedcba9876543210fedcba9876543210"
+	if err := s.ValidateConfig(); err != nil { t.Fatalf("valid TURN config rejected: %v", err) }
+}
