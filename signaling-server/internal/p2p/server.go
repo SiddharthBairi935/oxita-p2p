@@ -107,9 +107,11 @@ func(s *Server)rotateDeviceToken(w http.ResponseWriter,r *http.Request){
 	record.TokenHash=hashToken(newToken)
 	if s.store!=nil { if err:=s.store.RotateDevice(r.Context(),record); err!=nil { s.mu.Unlock(); writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"device_persistence_failed"}); return } }
 	s.devices[id]=record
-	for sessionID,session:=range s.sessions{if session.DeviceID==id{delete(s.sessions,sessionID)}}
+	invalidated:=make([]*sessionRecord,0)
+	for sessionID,session:=range s.sessions{if session.DeviceID==id{delete(s.sessions,sessionID);invalidated=append(invalidated,session)}}
 	connected:=s.online[id]; delete(s.online,id)
 	s.mu.Unlock()
+	for _,session:=range invalidated{s.terminateSession(session,"device token rotated")}
 	if connected!=nil { _ = connected.conn.Close(websocket.StatusPolicyViolation,"device token rotated; reconnect required") }
 	writeJSON(w,http.StatusOK,map[string]string{"device_token":newToken})
 }
@@ -119,8 +121,10 @@ func(s *Server)revokeDevice(w http.ResponseWriter,r *http.Request){
 	if _,ok:=s.devices[id];!ok{s.mu.Unlock();writeJSON(w,http.StatusNotFound,map[string]string{"error":"device_not_found"});return}
 	if s.store!=nil { if err:=s.store.DeleteDevice(r.Context(),id); err!=nil { s.mu.Unlock(); writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"device_persistence_failed"}); return } }
 	delete(s.devices,id);peer:=s.online[id];delete(s.online,id)
-	for sessionID,session:=range s.sessions{if session.DeviceID==id{delete(s.sessions,sessionID)}}
+	invalidated:=make([]*sessionRecord,0)
+	for sessionID,session:=range s.sessions{if session.DeviceID==id{delete(s.sessions,sessionID);invalidated=append(invalidated,session)}}
 	s.mu.Unlock()
+	for _,session:=range invalidated{s.terminateSession(session,"device revoked")}
 	if peer!=nil{_ = peer.conn.Close(websocket.StatusPolicyViolation,"device revoked")}
 	writeJSON(w,http.StatusOK,map[string]string{"status":"revoked","device_id":id})
 }
