@@ -98,6 +98,13 @@ func TestPostgresSignalQueueConcurrentClaims(t *testing.T) {
  store,err:=OpenPostgresStore(ctx,dsn);if err!=nil{t.Fatal(err)};defer store.Close()
  instance:="queue-stress-"+time.Now().Format("150405.000000000")
  const total=200
+ // A worker crash is simulated by allowing a claim lease to expire without ack.
+ retryInstance:=instance+"-retry"
+ if err=store.EnqueueSignal(ctx,retryInstance,"device","retry-device","retry-session",SignalMessage{Type:"session.request",SessionID:"retry-session"});err!=nil{t.Fatal(err)}
+ first,err:=store.ClaimSignals(ctx,retryInstance,1,20*time.Millisecond);if err!=nil||len(first)!=1{t.Fatalf("initial claim=%#v err=%v",first,err)}
+ time.Sleep(30*time.Millisecond)
+ retried,err:=store.ClaimSignals(ctx,retryInstance,1,time.Second);if err!=nil||len(retried)!=1||retried[0].ID!=first[0].ID{t.Fatalf("expired claim was not retried: first=%#v retry=%#v err=%v",first,retried,err)}
+ if err=store.AckSignal(ctx,retried[0].ID);err!=nil{t.Fatal(err)}
  for i:=0;i<total;i++ { if err=store.EnqueueSignal(ctx,instance,"device","stress-device","stress-session",SignalMessage{Type:"session.ice_candidate",SessionID:"stress-session",Payload:map[string]int{"n":i}});err!=nil{t.Fatal(err)} }
  ids:=make(chan int64,total);var wg sync.WaitGroup
  for worker:=0;worker<4;worker++ { wg.Add(1);go func(){defer wg.Done();for { batch,claimErr:=store.ClaimSignals(ctx,instance,16,5*time.Second);if claimErr!=nil{t.Error(claimErr);return};if len(batch)==0{return};for _,item:=range batch{ids<-item.ID;if ackErr:=store.AckSignal(ctx,item.ID);ackErr!=nil{t.Error(ackErr);return}} }}() }
