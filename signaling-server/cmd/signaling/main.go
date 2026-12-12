@@ -42,10 +42,12 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go p2pServer.RunCluster(ctx)
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
 		cleanupTicker := time.NewTicker(5 * time.Minute)
+		auditRetentionDays := p2p.EnvPositiveInt("OXITA_P2P_AUDIT_RETENTION_DAYS",365)
 		defer cleanupTicker.Stop()
 		for {
 			select {
@@ -57,6 +59,7 @@ func main() {
 				if err := store.DeleteOldRateLimits(cleanupCtx, time.Now().Add(-2*time.Hour)); err != nil {
 					log.Printf("rate-limit cleanup failed: %v", err)
 				}
+				if _,err:=store.PruneAuditBefore(cleanupCtx,time.Now().Add(-time.Duration(auditRetentionDays)*24*time.Hour)); err!=nil { log.Printf("audit retention cleanup failed: %v",err) }
 				cleanupCancel()
 			case <-ctx.Done():
 				return

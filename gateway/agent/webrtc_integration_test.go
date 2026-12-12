@@ -2,6 +2,9 @@ package agent
 
 import (
  "testing"
+ "os"
+ "context"
+ "strings"
  "time"
 
  "github.com/pion/rtp"
@@ -45,4 +48,45 @@ func TestWebRTCLoopbackDeliversH264RTP(t *testing.T) {
  read:=make(chan error,1)
  go func(){_,_,readErr:=remote.ReadRTP();read<-readErr}()
  select{case err=<-read:if err!=nil{t.Fatalf("RTP receive failed: %v",err)};case <-time.After(5*time.Second):t.Fatal("timed out waiting for H264 RTP packet")}
+}
+
+func TestGatewayOfferAdvertisesH265AndOpus(t *testing.T) {
+ video,err:=webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType:webrtc.MimeTypeH265,ClockRate:90000},"video","test")
+ if err!=nil{t.Fatal(err)}
+ audio,err:=webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType:webrtc.MimeTypeOpus,ClockRate:48000,Channels:2},"audio","test")
+ if err!=nil{t.Fatal(err)}
+ media:=&rtspMedia{videoTrack:video,audioTrack:audio}
+ peer,err:=newWebRTCPeer(nil,media);if err!=nil{t.Fatal(err)};defer peer.Close()
+ offer,err:=peer.CreateOffer(context.Background());if err!=nil{t.Fatal(err)}
+ if !strings.Contains(offer,"H265") { t.Fatal("offer does not advertise H.265") }
+ if !strings.Contains(offer,"opus/48000/2") { t.Fatal("offer does not advertise Opus audio") }
+}
+
+func TestTURNRelayOnlyConnectivity(t *testing.T) {
+ raw:=os.Getenv("OXITA_P2P_TEST_TURN_URLS");if raw==""{raw=os.Getenv("OXITA_P2P_TEST_TURN_URL")};if raw==""{t.Skip("local TURN relay is not configured")}
+ for _,turnURL:=range strings.Split(raw,","){turnURL=strings.TrimSpace(turnURL);if turnURL==""{continue};name:=strings.NewReplacer(":","-","?","-","/","-").Replace(turnURL);t.Run(name,func(t *testing.T){testTURNRelayOnlyConnectivity(t,turnURL)})}
+}
+func testTURNRelayOnlyConnectivity(t *testing.T,turnURL string){
+ config:=webrtc.Configuration{ICEServers:[]webrtc.ICEServer{{URLs:[]string{turnURL},Username:"test",Credential:"test"}},ICETransportPolicy:webrtc.ICETransportPolicyRelay}
+ offerer,err:=webrtc.NewPeerConnection(config);if err!=nil{t.Fatal(err)};defer offerer.Close()
+ answerer,err:=webrtc.NewPeerConnection(config);if err!=nil{t.Fatal(err)};defer answerer.Close()
+ received:=make(chan struct{},1)
+ answerer.OnDataChannel(func(dc *webrtc.DataChannel){dc.OnMessage(func(webrtc.DataChannelMessage){select{case received<-struct{}{}:default:}})})
+ channel,err:=offerer.CreateDataChannel("turn-test",nil);if err!=nil{t.Fatal(err)}
+ connected:=make(chan struct{},1)
+ offerer.OnConnectionStateChange(func(state webrtc.PeerConnectionState){if state==webrtc.PeerConnectionStateConnected{select{case connected<-struct{}{}:default:}}})
+ offer,err:=offerer.CreateOffer(nil);if err!=nil{t.Fatal(err)}
+ gather:=webrtc.GatheringCompletePromise(offerer);if err=offerer.SetLocalDescription(offer);err!=nil{t.Fatal(err)}
+ select{case <-gather:case <-time.After(20*time.Second):t.Fatal("TURN offer gathering timed out")}
+ if err=answerer.SetRemoteDescription(*offerer.LocalDescription());err!=nil{t.Fatal(err)}
+ answer,err:=answerer.CreateAnswer(nil);if err!=nil{t.Fatal(err)}
+ gatherAnswer:=webrtc.GatheringCompletePromise(answerer);if err=answerer.SetLocalDescription(answer);err!=nil{t.Fatal(err)}
+ select{case <-gatherAnswer:case <-time.After(20*time.Second):t.Fatal("TURN answer gathering timed out")}
+ if err=offerer.SetRemoteDescription(*answerer.LocalDescription());err!=nil{t.Fatal(err)}
+ select{case <-connected:case <-time.After(25*time.Second):t.Fatal("TURN relay-only ICE connection did not connect")}
+ deadline:=time.Now().Add(5*time.Second)
+ for channel.ReadyState()!=webrtc.DataChannelStateOpen && time.Now().Before(deadline){time.Sleep(20*time.Millisecond)}
+ if channel.ReadyState()!=webrtc.DataChannelStateOpen{t.Fatal("TURN data channel did not open")}
+ if err=channel.SendText("turn-ok");err!=nil{t.Fatal(err)}
+ select{case <-received:case <-time.After(5*time.Second):t.Fatal("TURN-relayed data was not received")}
 }

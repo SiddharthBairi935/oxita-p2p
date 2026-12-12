@@ -13,6 +13,8 @@ type Config struct {
  DeviceToken string
  RTSPURL string
  RTSPSources map[string]string
+ MaxConcurrentSessions int
+ MaxConcurrentPerSource int
 }
 
 func (c Config) Validate() error {

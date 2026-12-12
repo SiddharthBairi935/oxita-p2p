@@ -111,7 +111,7 @@ Keep the services separable:
 The `gateway/` Go agent is a Linux endpoint that connects outbound to the signaling service, reconnects with bounded exponential backoff, receives authorized session requests, opens the configured local RTSP source, and forwards H.264 RTP packets into a Pion WebRTC video track. It exchanges SDP and ICE over the authenticated device signaling socket.
 
 Current constraints:
-- One RTSP source URL per gateway process; multi-camera routing and per-camera session mapping are not implemented yet.
+- Multiple RTSP source URLs can be configured and selected by VMS-authorized `source_id` in a signed session grant.
 - H.264 video only. H.265 requires an explicit transcode path or an endpoint/client codec intersection; no silent codec conversion is attempted.
 - Audio is not bridged yet.
 - The RTSP source must be reachable from the gateway's LAN. Credentials must be supplied through a protected deployment secret mechanism; do not commit them or put them in logs.

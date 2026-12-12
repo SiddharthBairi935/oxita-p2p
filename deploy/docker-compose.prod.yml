@@ -30,15 +30,25 @@ services:
       OXITA_P2P_ALLOWED_ORIGINS: ${OXITA_P2P_ALLOWED_ORIGINS:?set OXITA_P2P_ALLOWED_ORIGINS}
       OXITA_P2P_TENANT_MAX_DEVICES: ${OXITA_P2P_TENANT_MAX_DEVICES:-1000}
       OXITA_P2P_TENANT_MAX_SESSIONS: ${OXITA_P2P_TENANT_MAX_SESSIONS:-100}
-      TLS_CERT_FILE: /run/tls/fullchain.pem
-      TLS_KEY_FILE: /run/tls/privkey.pem
-    volumes:
-      - ${TLS_CERT_DIR:?set TLS_CERT_DIR}:/run/tls:ro
-    ports:
-      - "443:8080"
+      OXITA_P2P_AUDIT_RETENTION_DAYS: ${OXITA_P2P_AUDIT_RETENTION_DAYS:-365}
+    expose:
+      - "8080"
     depends_on:
       postgres:
         condition: service_healthy
+    restart: unless-stopped
+    networks: [private]
+
+  edge-proxy:
+    image: caddy:2.8-alpine
+    ports:
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${TLS_CERT_DIR:?set TLS_CERT_DIR}:/run/tls:ro
+    depends_on:
+      signaling:
+        condition: service_started
     restart: unless-stopped
     networks: [private, edge]
 
@@ -55,6 +65,8 @@ services:
       OXITA_P2P_DEVICE_TOKEN: ${OXITA_P2P_DEVICE_TOKEN:?set OXITA_P2P_DEVICE_TOKEN}
       OXITA_GATEWAY_RTSP_URL: ${OXITA_GATEWAY_RTSP_URL:-}
       OXITA_GATEWAY_RTSP_SOURCES: ${OXITA_GATEWAY_RTSP_SOURCES:-}
+      OXITA_GATEWAY_MAX_CONCURRENT_SESSIONS: ${OXITA_GATEWAY_MAX_CONCURRENT_SESSIONS:-8}
+      OXITA_GATEWAY_MAX_CONCURRENT_PER_SOURCE: ${OXITA_GATEWAY_MAX_CONCURRENT_PER_SOURCE:-4}
     restart: unless-stopped
     networks: [edge]
 
