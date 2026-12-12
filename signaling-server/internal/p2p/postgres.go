@@ -184,6 +184,7 @@ func (p *PostgresStore) Ping(ctx context.Context) error {
 // include bearer tokens, SDP, ICE candidates, RTSP URLs, or camera credentials.
 func (p *PostgresStore) WriteAudit(ctx context.Context, event AuditEvent) error {
  metadata := event.Metadata
+ if event.OccurredAt.IsZero() { event.OccurredAt = time.Now().UTC() }
  if len(metadata) == 0 { metadata = []byte(`{}`) }
  _, err := p.pool.Exec(ctx, `INSERT INTO p2p_audit_events(action,actor_kind,actor_id,tenant_id,device_id,session_id,metadata,occurred_at)
  VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,COALESCE($8,NOW()))`,
