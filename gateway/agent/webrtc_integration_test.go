@@ -63,8 +63,10 @@ func TestGatewayOfferAdvertisesH265AndOpus(t *testing.T) {
 }
 
 func TestTURNRelayOnlyConnectivity(t *testing.T) {
- turnURL:=os.Getenv("OXITA_P2P_TEST_TURN_URL")
- if turnURL=="" { t.Skip("local TURN relay is not configured") }
+ raw:=os.Getenv("OXITA_P2P_TEST_TURN_URLS");if raw==""{raw=os.Getenv("OXITA_P2P_TEST_TURN_URL")};if raw==""{t.Skip("local TURN relay is not configured")}
+ for _,turnURL:=range strings.Split(raw,","){turnURL=strings.TrimSpace(turnURL);if turnURL==""{continue};name:=strings.NewReplacer(":","-","?","-","/","-").Replace(turnURL);t.Run(name,func(t *testing.T){testTURNRelayOnlyConnectivity(t,turnURL)})}
+}
+func testTURNRelayOnlyConnectivity(t *testing.T,turnURL string){
  config:=webrtc.Configuration{ICEServers:[]webrtc.ICEServer{{URLs:[]string{turnURL},Username:"test",Credential:"test"}},ICETransportPolicy:webrtc.ICETransportPolicyRelay}
  offerer,err:=webrtc.NewPeerConnection(config);if err!=nil{t.Fatal(err)};defer offerer.Close()
  answerer,err:=webrtc.NewPeerConnection(config);if err!=nil{t.Fatal(err)};defer answerer.Close()
