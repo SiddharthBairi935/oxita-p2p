@@ -35,12 +35,11 @@ See [architecture](docs/architecture.md), [protocol draft](docs/protocol-v1.md),
 
 ## Important MVP limitations
 
-- PostgreSQL persists device records and active session authorization data. Live WebSocket presence and pending signaling queues are process-local; on service restart, all old sessions are invalidated so a viewer cannot resume a grant whose device-side negotiation state no longer exists. Endpoints must reconnect.
+- PostgreSQL persists device credentials, active session authorization, device/client presence leases and cross-instance signaling queues. Viewer WebSockets can attach to any replica; the service hydrates session state and routes messages to the active client instance.
 - Device presence uses PostgreSQL connection leases; signaling messages are routed between instances through a durable PostgreSQL queue with short claims and retry-on-lease-expiry. Every signaling instance must use the same PostgreSQL database. Queue delivery is at-least-once, so endpoints must tolerate a retried message after an instance crash. Configure a unique `OXITA_P2P_INSTANCE_ID` per process, or let the service generate one. Device enrollment, token rotation, revocation and session lifecycle events are appended atomically with their database mutations to per-tenant hash chains. Audit rows are append-only, can be verified/exported through authenticated APIs and are pruned by configured retention. The quota defaults are 1,000 devices and 100 active sessions per tenant; configure them with `OXITA_P2P_TENANT_MAX_DEVICES` and `OXITA_P2P_TENANT_MAX_SESSIONS`.
 - The signaling relay does not carry video itself. The Linux gateway bridges H.264/H.265 RTP video and Opus/G.711/G.722 audio into WebRTC without transcoding when codecs are compatible. H.265 support depends on the VMS client browser/device supporting H.265 WebRTC. Gateway concurrency is bounded globally and per camera. A gateway can route multiple configured RTSP cameras by `source_id` from the VMS grant.
 - coturn is a separate service and the sample compose file is for local development only.
-- Native firmware implementation is blocked on the target SoC, SDK, OS, encoder and resource budget.
-- Native firmware integration still requires the target SoC/SDK/encoder adapter. Physical camera, TURN-over-TCP/TLS, symmetric-NAT/CGNAT and network-handover acceptance tests must be run in the target networks; CI cannot prove those conditions.
+- Native firmware integration still requires a target SoC/SDK/OS/encoder adapter and physical board validation. Physical camera, TURN-over-TCP/TLS, symmetric-NAT/CGNAT and network-handover acceptance tests must be run in the target networks; CI cannot prove those conditions.
 
 ## Run locally
 
@@ -62,7 +61,7 @@ go build ./cmd/signaling
 
 ## Production deployment
 
-The production Compose file runs PostgreSQL, a Caddy TLS/WebSocket proxy, the signaling API and coturn. Caddy uses cookie affinity so the session-creation POST and its viewer WebSocket reach the same signaling owner; VMS clients must preserve cookies between those requests. The signaling service can be scaled behind Caddy with `--scale signaling=3`. To include an enrolled Linux RTSP gateway, populate the gateway values in `deploy/.env.prod.example` in a protected `.env` file and start the optional profile:
+The production Compose file runs PostgreSQL, a Caddy TLS/WebSocket proxy, the signaling API and coturn. Caddy uses cookie affinity to reduce cross-instance hops. It is not required for correctness: the service supports viewer WebSocket attachment on a different replica through PostgreSQL session hydration and message routing. The signaling service can be scaled behind Caddy with `--scale signaling=3`. To include an enrolled Linux RTSP gateway, populate the gateway values in `deploy/.env.prod.example` in a protected `.env` file and start the optional profile:
 
 ```bash
 docker compose --env-file .env -f deploy/docker-compose.prod.yml up -d --build
