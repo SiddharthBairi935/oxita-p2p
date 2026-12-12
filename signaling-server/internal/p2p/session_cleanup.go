@@ -81,3 +81,26 @@ func (s *Server) deleteExpiredSessions(now time.Time) {
 func (s *Server) DeleteExpiredSessions(now time.Time) {
 	s.deleteExpiredSessions(now)
 }
+
+// handleDeviceDisconnect removes presence only when the disconnecting socket
+// is still the current connection. A stale socket closed during reconnection
+// must not terminate sessions belonging to the replacement connection.
+func (s *Server) handleDeviceDisconnect(deviceID string, connection *peer) {
+	s.mu.Lock()
+	if s.online[deviceID] != connection {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.online, deviceID)
+	sessionIDs := make([]string, 0)
+	for id, session := range s.sessions {
+		if session.DeviceID == deviceID {
+			sessionIDs = append(sessionIDs, id)
+		}
+	}
+	s.mu.Unlock()
+
+	for _, id := range sessionIDs {
+		s.deleteSession(id)
+	}
+}
