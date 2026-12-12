@@ -18,6 +18,10 @@ func TestPostgresStoreIntegration(t *testing.T) {
  defer store.DeleteDevice(context.Background(),id)
  s:=&sessionRecord{ID:id+"-session",TenantID:d.Device.TenantID,DeviceID:id,ClientHash:hashToken("client-secret"),ExpiresAt:time.Now().Add(time.Minute)}
  if err=store.SaveSession(ctx,s); err!=nil { t.Fatal(err) }
+ allowed,err:=store.AllowRate(ctx,id+"-rate",1,time.Minute); if err!=nil { t.Fatal(err) }
+ if !allowed { t.Fatal("first shared rate-limit request should be allowed") }
+ allowed,err=store.AllowRate(ctx,id+"-rate",1,time.Minute); if err!=nil { t.Fatal(err) }
+ if allowed { t.Fatal("second shared rate-limit request should be rejected") }
  devices,sessions,err:=store.Load(ctx); if err!=nil { t.Fatal(err) }
  foundDevice,foundSession:=false,false
  for _,got:=range devices { if got.Device.ID==id { foundDevice=got.TokenHash==d.TokenHash } }
