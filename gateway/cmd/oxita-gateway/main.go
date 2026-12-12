@@ -6,6 +6,7 @@ import (
  "log"
  "os"
  "os/signal"
+ "strconv"
  "syscall"
 
  "github.com/SiddharthBairi935/oxita-p2p/gateway/agent"
@@ -19,3 +20,5 @@ func main(){
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM); defer stop()
  if err=gateway.Run(ctx); err!=nil && ctx.Err()==nil { log.Fatal(err) }
 }
+
+func envPositiveInt(key string,fallback int)int{value:=os.Getenv(key);if value==""{return fallback};parsed,err:=strconv.Atoi(value);if err!=nil||parsed<1{return fallback};return parsed}
