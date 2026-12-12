@@ -4,6 +4,7 @@ import (
  "context"
  "os"
  "testing"
+ "sync"
  "time"
 )
 
@@ -78,4 +79,17 @@ func TestPostgresStoreIntegration(t *testing.T) {
  _,sessions,err=store.Load(ctx); if err!=nil { t.Fatal(err) }
  for _,got:=range sessions { if got.ID==s.ID { t.Fatal("stale session survived DeleteAllSessions") } }
  if err=store.DeleteDevice(ctx,id); err!=nil { t.Fatal(err) }
+}
+
+func TestPostgresSignalQueueConcurrentClaims(t *testing.T) {
+ dsn:=os.Getenv("OXITA_P2P_TEST_DATABASE_URL");if dsn==""{t.Skip("OXITA_P2P_TEST_DATABASE_URL is not configured")}
+ ctx,cancel:=context.WithTimeout(context.Background(),30*time.Second);defer cancel()
+ store,err:=OpenPostgresStore(ctx,dsn);if err!=nil{t.Fatal(err)};defer store.Close()
+ instance:="queue-stress-"+time.Now().Format("150405.000000000")
+ const total=200
+ for i:=0;i<total;i++ { if err=store.EnqueueSignal(ctx,instance,"device","stress-device","stress-session",SignalMessage{Type:"session.ice_candidate",SessionID:"stress-session",Payload:map[string]int{"n":i}});err!=nil{t.Fatal(err)} }
+ ids:=make(chan int64,total);var wg sync.WaitGroup
+ for worker:=0;worker<4;worker++ { wg.Add(1);go func(){defer wg.Done();for { batch,claimErr:=store.ClaimSignals(ctx,instance,16,5*time.Second);if claimErr!=nil{t.Error(claimErr);return};if len(batch)==0{return};for _,item:=range batch{ids<-item.ID;if ackErr:=store.AckSignal(ctx,item.ID);ackErr!=nil{t.Error(ackErr);return}} }}() }
+ wg.Wait();close(ids);seen:=map[int64]bool{};for id:=range ids{if seen[id]{t.Fatalf("duplicate message claim %d",id)};seen[id]=true}
+ if len(seen)!=total{t.Fatalf("claimed %d/%d messages",len(seen),total)}
 }
