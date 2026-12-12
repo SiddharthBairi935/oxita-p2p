@@ -29,3 +29,12 @@ func TestDecodeSourceIDFromSessionRequest(t *testing.T) {
  if got:=decodeSourceID(payload); got!="front-door" { t.Fatalf("source_id=%q, want front-door",got) }
  if got:=decodeSourceID(map[string]any{}); got!="" { t.Fatalf("missing source_id=%q, want empty",got) }
 }
+
+func TestGatewayCapacityDefaultsAndBounds(t *testing.T) {
+ cfg:=Config{SignalingURL:"https://p2p.example",DeviceID:"gateway-1",DeviceToken:"secret",RTSPURL:"rtsp://camera.local/live"}
+ agent,err:=New(cfg,nil);if err!=nil{t.Fatal(err)}
+ if agent.maxConcurrentSessions!=8 || agent.maxConcurrentPerSource!=4 { t.Fatalf("capacity defaults total=%d perSource=%d",agent.maxConcurrentSessions,agent.maxConcurrentPerSource) }
+ cfg.MaxConcurrentSessions=3;cfg.MaxConcurrentPerSource=2
+ agent,err=New(cfg,nil);if err!=nil{t.Fatal(err)}
+ if agent.maxConcurrentSessions!=3 || agent.maxConcurrentPerSource!=2 { t.Fatalf("capacity config total=%d perSource=%d",agent.maxConcurrentSessions,agent.maxConcurrentPerSource) }
+}
