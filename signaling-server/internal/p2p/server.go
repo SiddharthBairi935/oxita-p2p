@@ -7,7 +7,10 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
+	"log"
 	"net/http"
 	"net"
 	"os"
@@ -54,9 +57,11 @@ type Server struct{
 	allowedOrigins []string
 	rateMu sync.Mutex
 	rate map[string]rateWindow
+	tenantMaxDevices int
+	tenantMaxSessions int
 }
 func NewFromEnv()*Server{
-	return &Server{enrollmentKey:os.Getenv("OXITA_P2P_ENROLLMENT_KEY"),sessionKey:os.Getenv("OXITA_P2P_SESSION_SIGNING_KEY"),stunURLs:splitCSV(os.Getenv("OXITA_P2P_STUN_URLS")),turnURLs:splitCSV(os.Getenv("OXITA_P2P_TURN_URLS")),turnSecret:os.Getenv("OXITA_P2P_TURN_SHARED_SECRET"),allowedOrigins:splitCSV(os.Getenv("OXITA_P2P_ALLOWED_ORIGINS")),rate:map[string]rateWindow{},devices:map[string]deviceRecord{},online:map[string]*peer{},sessions:map[string]*sessionRecord{}}
+	return &Server{enrollmentKey:os.Getenv("OXITA_P2P_ENROLLMENT_KEY"),sessionKey:os.Getenv("OXITA_P2P_SESSION_SIGNING_KEY"),stunURLs:splitCSV(os.Getenv("OXITA_P2P_STUN_URLS")),turnURLs:splitCSV(os.Getenv("OXITA_P2P_TURN_URLS")),turnSecret:os.Getenv("OXITA_P2P_TURN_SHARED_SECRET"),allowedOrigins:splitCSV(os.Getenv("OXITA_P2P_ALLOWED_ORIGINS")),rate:map[string]rateWindow{},tenantMaxDevices:envPositiveInt("OXITA_P2P_TENANT_MAX_DEVICES",1000),tenantMaxSessions:envPositiveInt("OXITA_P2P_TENANT_MAX_SESSIONS",100),devices:map[string]deviceRecord{},online:map[string]*peer{},sessions:map[string]*sessionRecord{}}
 }
 func (s *Server) ValidateConfig() error {
 	if len(s.enrollmentKey) < 32 {
@@ -88,6 +93,7 @@ func (s *Server) ConfigureStore(ctx context.Context, store *PostgresStore) error
  return nil
 }
 type rateWindow struct { started time.Time; count int }
+func envPositiveInt(key string, fallback int) int { value:=strings.TrimSpace(os.Getenv(key)); if value=="" { return fallback }; parsed,err:=strconv.Atoi(value); if err!=nil || parsed<1 { return fallback }; return parsed }
 func splitCSV(value string)[]string{var out []string;for _,item:=range strings.Split(value,","){if item=strings.TrimSpace(item);item!=""{out=append(out,item)}};return out}
 func(s *Server)Handler()http.Handler{
 	mux:=http.NewServeMux()
@@ -112,8 +118,9 @@ func(s *Server)enroll(w http.ResponseWriter,r *http.Request){
 	token,err:=randomToken(32);if err!=nil{writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"token_generation_failed"});return}
 	device:=Device{ID:id,TenantID:req.TenantID,DisplayName:req.DisplayName,EndpointType:req.EndpointType,CreatedAt:time.Now().UTC()}
  record:=deviceRecord{Device:device,TokenHash:hashToken(token)}
- if s.store!=nil { if err:=s.store.SaveDevice(r.Context(),record); err!=nil { writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"device_persistence_failed"}); return } }
+ if s.store!=nil { if err:=s.store.SaveDevice(r.Context(),record,s.tenantMaxDevices); err!=nil { writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"device_persistence_failed"}); return } }
  s.mu.Lock();s.devices[id]=record;s.mu.Unlock()
+ s.audit(r.Context(),AuditEvent{Action:"device.enrolled",ActorKind:"provisioner",TenantID:device.TenantID,DeviceID:device.ID})
 	writeJSON(w,http.StatusCreated,EnrollResponse{Device:device,Token:token})
 }
 func(s *Server)rotateDeviceToken(w http.ResponseWriter,r *http.Request){
@@ -130,6 +137,7 @@ func(s *Server)rotateDeviceToken(w http.ResponseWriter,r *http.Request){
 	s.mu.Unlock()
 	for _,session:=range invalidated{s.terminateSession(session,"device token rotated")}
 	if connected!=nil { _ = connected.conn.Close(websocket.StatusPolicyViolation,"device token rotated; reconnect required") }
+ s.audit(r.Context(),AuditEvent{Action:"device.token_rotated",ActorKind:"device",TenantID:record.Device.TenantID,DeviceID:id})
 	writeJSON(w,http.StatusOK,map[string]string{"device_token":newToken})
 }
 func(s *Server)revokeDevice(w http.ResponseWriter,r *http.Request){
@@ -143,6 +151,7 @@ func(s *Server)revokeDevice(w http.ResponseWriter,r *http.Request){
 	s.mu.Unlock()
 	for _,session:=range invalidated{s.terminateSession(session,"device revoked")}
 	if peer!=nil{_ = peer.conn.Close(websocket.StatusPolicyViolation,"device revoked")}
+ s.audit(r.Context(),AuditEvent{Action:"device.revoked",ActorKind:"provisioner",DeviceID:id})
 	writeJSON(w,http.StatusOK,map[string]string{"status":"revoked","device_id":id})
 }
 func(s *Server)deviceSocket(w http.ResponseWriter,r *http.Request){
@@ -179,10 +188,11 @@ func(s *Server)createSession(w http.ResponseWriter,r *http.Request){
  clientToken,err:=randomToken(32);if err!=nil{s.mu.Unlock();writeJSON(w,http.StatusInternalServerError,map[string]string{"error":"token_generation_failed"});return}
  expires:=time.Now().Add(sessionTTL)
  session:=&sessionRecord{ID:id,TenantID:claims.TenantID,DeviceID:claims.DeviceID,ClientHash:hashToken(clientToken),ExpiresAt:expires}
- if s.store!=nil { if err:=s.store.SaveSession(r.Context(),session);err!=nil{s.mu.Unlock();writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"session_persistence_failed"});return} }
+ if s.store!=nil { if err:=s.store.SaveSession(r.Context(),session,s.tenantMaxSessions);err!=nil{s.mu.Unlock();writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"session_persistence_failed"});return} }
  s.sessions[id]=session
  s.mu.Unlock()
  if err:=devicePeer.write(r.Context(),SignalMessage{Type:"session.request",SessionID:id,Payload:map[string]any{"client_id":claims.Subject,"expires_at":expires,"ice_servers":s.iceServers()}});err!=nil{s.deleteSession(id);writeJSON(w,http.StatusBadGateway,map[string]string{"error":"device_unreachable"});return}
+ s.audit(r.Context(),AuditEvent{Action:"session.created",ActorKind:"vms",ActorID:claims.Subject,TenantID:claims.TenantID,DeviceID:claims.DeviceID,SessionID:id})
  writeJSON(w,http.StatusCreated,CreateSessionResponse{SessionID:id,ClientToken:clientToken,ExpiresAt:expires,ICEServers:s.iceServers()})
 }
 
@@ -204,6 +214,7 @@ func(s *Server)clientSocket(w http.ResponseWriter,r *http.Request){
 		if msg.Type=="session.close" || msg.Type=="session.failed" { s.deleteSession(id); return }
 	}
 }
+func(s *Server) audit(ctx context.Context,event AuditEvent) { if s.store==nil{return}; c,cancel:=context.WithTimeout(ctx,2*time.Second); defer cancel(); if err:=s.store.WriteAudit(c,event); err!=nil { log.Printf("P2P audit persistence failed action=%s device=%s session=%s: %v",event.Action,event.DeviceID,event.SessionID,err) } }
 func(s *Server)iceServers()[]ICEServer{
 	var result []ICEServer
 	if len(s.stunURLs)>0{result=append(result,ICEServer{URLs:s.stunURLs})}
