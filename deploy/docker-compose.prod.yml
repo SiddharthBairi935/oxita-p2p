@@ -1,0 +1,63 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: oxita_p2p
+      POSTGRES_USER: oxita
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - p2p-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U oxita -d oxita_p2p"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    networks: [private]
+
+  signaling:
+    build:
+      context: ../signaling-server
+      dockerfile: Dockerfile
+    environment:
+      OXITA_P2P_HTTP_ADDR: ":8080"
+      DATABASE_URL: postgres://oxita:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/oxita_p2p?sslmode=disable
+      OXITA_P2P_ENROLLMENT_KEY: ${OXITA_P2P_ENROLLMENT_KEY:?set OXITA_P2P_ENROLLMENT_KEY}
+      OXITA_P2P_SESSION_SIGNING_KEY: ${OXITA_P2P_SESSION_SIGNING_KEY:?set OXITA_P2P_SESSION_SIGNING_KEY}
+      OXITA_P2P_STUN_URLS: ${OXITA_P2P_STUN_URLS:?set OXITA_P2P_STUN_URLS}
+      OXITA_P2P_TURN_URLS: ${OXITA_P2P_TURN_URLS:?set OXITA_P2P_TURN_URLS}
+      OXITA_P2P_TURN_SHARED_SECRET: ${OXITA_P2P_TURN_SHARED_SECRET:?set OXITA_P2P_TURN_SHARED_SECRET}
+      OXITA_P2P_ALLOWED_ORIGINS: ${OXITA_P2P_ALLOWED_ORIGINS:?set OXITA_P2P_ALLOWED_ORIGINS}
+      TLS_CERT_FILE: /run/tls/fullchain.pem
+      TLS_KEY_FILE: /run/tls/privkey.pem
+    volumes:
+      - ${TLS_CERT_DIR:?set TLS_CERT_DIR}:/run/tls:ro
+    ports:
+      - "443:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [private, edge]
+
+  turn:
+    image: coturn/coturn:4.6
+    command: ["-c", "/etc/coturn/turnserver.conf", "--no-cli"]
+    volumes:
+      - ./coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
+      - ${TLS_CERT_DIR:?set TLS_CERT_DIR}:/run/tls:ro
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      - "5349:5349/tcp"
+      - "49160-49200:49160-49200/udp"
+    restart: unless-stopped
+    networks: [edge]
+
+networks:
+  private:
+    internal: true
+  edge:
+
+volumes:
+  p2p-postgres:
