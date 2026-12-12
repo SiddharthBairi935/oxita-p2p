@@ -48,6 +48,10 @@ jobs:
         run: go vet ./...
       - name: Build
         run: go build ./cmd/signaling
+      - name: Validate Docker Compose deployment files
+        run: |
+          docker compose --env-file deploy/.env.example -f deploy/docker-compose.dev.yml config --quiet
+          docker compose --env-file deploy/.env.prod.example -f deploy/docker-compose.prod.yml config --quiet
 
   linux-gateway:
     name: Linux gateway checks
