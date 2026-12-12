@@ -59,7 +59,7 @@ func (p *PostgresStore) LookupPresence(ctx context.Context, deviceID string) (De
 }
 func (p *PostgresStore) GetSessionRoute(ctx context.Context, sessionID string) (SessionRoute,error) {
  var route SessionRoute
- err:=p.pool.QueryRow(ctx,`SELECT tenant_id,device_id,owner_instance_id,COALESCE(client_instance_id,''),expires_at FROM p2p_sessions WHERE session_id=$1 AND expires_at>NOW()`,sessionID).Scan(&route.TenantID,&route.DeviceID,&route.OwnerInstanceID,&route.ClientInstanceID,&route.ExpiresAt)
+ err:=p.pool.QueryRow(ctx,`SELECT tenant_id,device_id,owner_instance_id,CASE WHEN client_lease_until>NOW() THEN COALESCE(client_instance_id,'') ELSE '' END,expires_at FROM p2p_sessions WHERE session_id=$1 AND expires_at>NOW()`,sessionID).Scan(&route.TenantID,&route.DeviceID,&route.OwnerInstanceID,&route.ClientInstanceID,&route.ExpiresAt)
  return route,err
 }
 type DeviceSessionRoute struct { SessionID string; OwnerInstanceID string; ClientInstanceID string }
@@ -122,7 +122,7 @@ func(p *PostgresStore) AttachSessionClient(ctx context.Context,id,instanceID,con
  tx,err:=p.pool.Begin(ctx);if err!=nil{return false,err};defer tx.Rollback(ctx)
  tag,err:=tx.Exec(ctx,`UPDATE p2p_sessions SET client_instance_id=$2,client_connection_id=$3,client_lease_until=NOW()+($4 * INTERVAL '1 microsecond') WHERE session_id=$1 AND expires_at>NOW() AND (client_lease_until IS NULL OR client_lease_until<NOW() OR client_connection_id=$3)`,id,instanceID,connectionID,lease.Microseconds())
  if err!=nil{return false,err};if tag.RowsAffected()!=1{return false,nil}
- if _,err=tx.Exec(ctx,`UPDATE p2p_signal_queue SET target_instance_id=$2 WHERE session_id=$1 AND target_kind='client' AND expires_at>NOW()`,id,instanceID);err!=nil{return false,err}
+ if _,err=tx.Exec(ctx,`UPDATE p2p_signal_queue SET target_instance_id=$2,claimed_until=NULL WHERE session_id=$1 AND target_kind='client' AND expires_at>NOW()`,id,instanceID);err!=nil{return false,err}
  if err=tx.Commit(ctx);err!=nil{return false,err};return true,nil
 }
 func(p *PostgresStore) RefreshSessionClient(ctx context.Context,id,instanceID,connectionID string,lease time.Duration)(bool,error){
