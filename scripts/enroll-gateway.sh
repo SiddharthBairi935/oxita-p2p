@@ -14,7 +14,7 @@ OUTPUT_FILE="${P2P_CREDENTIALS_FILE:-deploy/.env.gateway}"
 command -v curl >/dev/null 2>&1 || { echo "curl is required" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required" >&2; exit 1; }
 
-payload="$(python3 -c 'import json,os; print(json.dumps({"tenant_id":os.environ["P2P_TENANT_ID"],"display_name":os.environ["P2P_DISPLAY_NAME"],"endpoint_type":"gateway"}))' P2P_TENANT_ID="$P2P_TENANT_ID" P2P_DISPLAY_NAME="$DISPLAY_NAME")"
+payload="$(P2P_TENANT_ID="$P2P_TENANT_ID" P2P_DISPLAY_NAME="$DISPLAY_NAME" python3 -c 'import json,os; print(json.dumps({"tenant_id":os.environ["P2P_TENANT_ID"],"display_name":os.environ["P2P_DISPLAY_NAME"],"endpoint_type":"gateway"}))')"
 response="$(curl --fail-with-body --silent --show-error \
   -X POST "${P2P_BASE_URL%/}/v1/devices/enroll" \
   -H "Authorization: Bearer ${P2P_ENROLLMENT_KEY}" \
