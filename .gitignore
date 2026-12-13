@@ -1,0 +1,8 @@
+# Local secrets and generated test credentials
+.env
+.env.*
+!.env.example
+/deploy/.env
+/deploy/.env.gateway
+/deploy/.env.prod
+/deploy/coturn/turnserver.conf
