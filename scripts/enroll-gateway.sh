@@ -21,18 +21,16 @@ response="$(curl --fail-with-body --silent --show-error \
   -H "Content-Type: application/json" \
   --data "$payload")"
 
-python3 - "$OUTPUT_FILE" "$response" <<'PY'
-import json, os, pathlib, shlex, sys
+PYTHONPATH="$(dirname "$0")${PYTHONPATH:+:$PYTHONPATH}" python3 - "$OUTPUT_FILE" "$response" <<'PY'
+import os, pathlib, shlex, sys
+from enrollment_response import credentials_from_response
+
 path = pathlib.Path(sys.argv[1])
-data = json.loads(sys.argv[2])
-device_id = data.get("device_id")
-device_token = data.get("device_token")
-if not device_id or not device_token:
-    raise SystemExit("Enrollment response did not contain device_id and device_token; inspect the API response securely.")
+device_id, device_token = credentials_from_response(sys.argv[2])
 path.parent.mkdir(parents=True, exist_ok=True)
 existing = path.read_text() if path.exists() else ""
 lines = [line for line in existing.splitlines() if not line.startswith(("OXITA_P2P_DEVICE_ID=", "OXITA_P2P_DEVICE_TOKEN="))]
-lines += [f"OXITA_P2P_DEVICE_ID={shlex.quote(str(device_id))}", f"OXITA_P2P_DEVICE_TOKEN={shlex.quote(str(device_token))}"]
+lines += [f"OXITA_P2P_DEVICE_ID={shlex.quote(device_id)}", f"OXITA_P2P_DEVICE_TOKEN={shlex.quote(device_token)}"]
 path.write_text("\n".join(lines) + "\n")
 os.chmod(path, 0o600)
 print(f"Gateway enrolled. Credentials written to {path} (permissions 0600).")
